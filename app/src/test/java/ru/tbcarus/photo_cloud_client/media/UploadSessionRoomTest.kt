@@ -47,7 +47,8 @@ class UploadSessionRoomTest {
         val first = AppDatabase.build(context, name)
         first.uploadSessionDao().insert(UploadSessionRecord(
             requestId, "https://one.example/", "user-1", "CAMERA", "42",
-            "content://media/42", 7, "image.jpg", 100, 123, false, "a".repeat(64)
+            "content://media/42", 7, "video.mp4", 100, 123, false, "a".repeat(64),
+            collection = MediaCollection.VIDEO, capturedAt = "2024-01-01T00:00:00Z"
         ))
         first.uploadSessionDao().setServerState(requestId, UUID.randomUUID().toString(), 80)
         first.close()
@@ -56,6 +57,7 @@ class UploadSessionRoomTest {
         val row = reopened.uploadSessionDao().forSource("https://one.example/", "user-1", "CAMERA", "42").single()
         assertNotNull(row.serverSessionId)
         assertEquals(80L, row.confirmedOffset)
+        assertEquals("2024-01-01T00:00:00Z", row.capturedAt)
         assertEquals(emptyList<UploadSessionRecord>(), reopened.uploadSessionDao().forSource("https://two.example/", "user-1", "CAMERA", "42"))
         assertEquals(emptyList<UploadSessionRecord>(), reopened.uploadSessionDao().forSource("https://one.example/", "user-2", "CAMERA", "42"))
         reopened.uploadSessionDao().requestCancel(requestId)

@@ -60,7 +60,7 @@ open class TransferRemote @Inject constructor(
     open suspend fun upload(folderId: Long, name: String, body: RequestBody): RemoteResult<FileItemDto> {
         val file = MultipartBody.Part.createFormData("file", name, body)
         val folder = folderId.toString().toRequestBody("text/plain".toMediaType())
-        return request { apiServiceFactory.authFileService().uploadFile(file, folder) }
+        return request { apiServiceFactory.authFileService().uploadFile(file, folder, null) }
     }
 
     /** Пишет тело ответа в [target] потоком, считая размер и SHA-256. */

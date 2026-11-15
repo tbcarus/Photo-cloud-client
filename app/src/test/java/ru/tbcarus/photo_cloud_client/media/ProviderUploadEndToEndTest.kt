@@ -213,6 +213,25 @@ class ProviderUploadEndToEndTest {
     }
 
     @Test
+    fun cameraVideoMultipartSendsOnlyOriginalDateTaken() = runBlocking {
+        shadowOf(context).grantPermissions(videoReadPermission)
+        media.add(FakeMediaStore.Image(20, "video-one".toByteArray(), 1_700_000_020L,
+            mimeType = "video/mp4", collection = MediaCollection.VIDEO,
+            dateTakenMs = 1_704_067_200_123L))
+        media.add(FakeMediaStore.Image(21, "video-two".toByteArray(), 1_700_000_021L,
+            mimeType = "video/mp4", collection = MediaCollection.VIDEO,
+            dateTakenMs = null))
+        mediaFileRepository.scanCameraMedia()
+        syncAll()
+
+        assertEquals(2, uploadedBodies.size)
+        val bodies = uploadedBodies.map { it.toString(Charsets.ISO_8859_1) }
+        assertTrue(bodies[0].contains("name=\"capturedAt\""))
+        assertTrue(bodies[0].contains("2024-01-01T00:00:00.123Z"))
+        assertTrue(!bodies[1].contains("name=\"capturedAt\""))
+    }
+
+    @Test
     fun changedSyncedPhotoGetsNewChecksumAndIsUploadedAgain() = runBlocking {
         val image = media.add(image(1, "old content"))
         syncAll()

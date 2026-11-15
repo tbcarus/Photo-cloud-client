@@ -213,7 +213,7 @@ class UploadWorkerQueueTest {
         val newModified = image.lastModifiedMs + 60_000
         dao.applyScannedMetadata(
             image.uri.toString(), "IMG_${image.id}.jpg", image.relativePath, image.mimeType,
-            newSize, image.lastModifiedMs, newModified
+            newSize, image.lastModifiedMs, image.dateTakenMs, newModified
         )
     }
 

@@ -200,6 +200,7 @@ interface MediaFileDao {
             mimeType = :mimeType,
             size = :size,
             createdAt = :createdAt,
+            dateTaken = :dateTaken,
             lastModified = :lastModified
         WHERE uri = :uri
     """)
@@ -210,6 +211,7 @@ interface MediaFileDao {
         mimeType: String,
         size: Long,
         createdAt: Long,
+        dateTaken: Long?,
         lastModified: Long
     )
 
@@ -229,6 +231,7 @@ interface MediaFileDao {
                 mimeType     = file.mimeType,
                 size         = file.size,
                 createdAt    = file.createdAt,
+                dateTaken    = file.dateTaken,
                 lastModified = file.lastModified
             )
         }

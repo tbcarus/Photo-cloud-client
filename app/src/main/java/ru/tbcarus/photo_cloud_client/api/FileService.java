@@ -43,7 +43,8 @@ public interface FileService {
     @POST(ApiPaths.FILES_UPLOAD)
     Call<FileItemDto> uploadFile(
             @Part MultipartBody.Part file,
-            @Part("folderId") RequestBody folderId
+            @Part("folderId") RequestBody folderId,
+            @Part("capturedAt") RequestBody capturedAt
     );
 
     /** Upload механизма резервирования в дерево активного источника: backupSource — UUID этого источника. */
@@ -52,7 +53,8 @@ public interface FileService {
     Call<FileItemDto> uploadBackupFile(
             @Part MultipartBody.Part file,
             @Part("folderId") RequestBody folderId,
-            @Part("backupSource") RequestBody backupSource
+            @Part("backupSource") RequestBody backupSource,
+            @Part("capturedAt") RequestBody capturedAt
     );
 
     /** Байты файла потоком: без @Streaming Retrofit прочитал бы весь ответ в память. */

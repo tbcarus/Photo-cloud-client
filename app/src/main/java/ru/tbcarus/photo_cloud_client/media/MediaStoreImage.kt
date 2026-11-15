@@ -14,7 +14,8 @@ data class MediaStoreImage(
     val size: Long,
     val createdAt: Long,     // ms: DATE_TAKEN, или DATE_MODIFIED*1000, или DATE_ADDED*1000
     val lastModified: Long,   // ms: DATE_MODIFIED*1000
-    val collection: MediaCollection = MediaCollection.IMAGE
+    val collection: MediaCollection = MediaCollection.IMAGE,
+    val dateTaken: Long? = null
 )
 
 enum class MediaCollection { IMAGE, VIDEO }

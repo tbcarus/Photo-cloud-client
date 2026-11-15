@@ -13,7 +13,7 @@ data class MediaFile(
     val relativePath: String?,      // RELATIVE_PATH из MediaStore (DCIM/Camera/, Pictures/…)
     val mimeType: String,
     val size: Long,
-    val createdAt: Long,            // DATE_TAKEN из MediaStore (ms)
+    val createdAt: Long,            // DATE_TAKEN либо запасная дата MediaStore (ms)
     val lastModified: Long,         // DATE_MODIFIED из MediaStore, нормализован в milliseconds
     val checksum: String?,          // SHA-256, null пока не посчитан
     val status: MediaFileStatus = MediaFileStatus.PENDING,
@@ -23,5 +23,6 @@ data class MediaFile(
     // Подтверждённые несовпадения checksum ответа upload с локальным (Q-02). Успешный hash его не обнуляет,
     // в отличие от retryCount: иначе лимит автоматических восстановлений не действовал бы.
     val uploadMismatchCount: Int = 0,
-    val collection: MediaCollection = MediaCollection.IMAGE
+    val collection: MediaCollection = MediaCollection.IMAGE,
+    val dateTaken: Long? = null
 )

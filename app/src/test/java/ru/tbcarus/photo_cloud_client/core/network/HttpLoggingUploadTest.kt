@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.MultipartBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.logging.HttpLoggingInterceptor
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -91,7 +93,7 @@ class HttpLoggingUploadTest {
             "file", "photo.jpg", ContentUriRequestBody(MediaStreamOpener(context), uri, "image/jpeg", fileBytes.size.toLong())
         )
 
-        val response = apiServiceFactory.authFileService().uploadFile(part, null).execute()
+        val response = apiServiceFactory.authFileService().uploadFile(part, null, null).execute()
 
         assertEquals(7L, response.body()?.id)
         val recorded = server.takeRequest()
@@ -102,6 +104,23 @@ class HttpLoggingUploadTest {
         assertTrue(logs.any { it.startsWith("--> POST") })
         assertTrue(logs.any { it.startsWith("<-- 200") })
         assertTrue(logs.none { it.contains("PHOTO-CONTENT") || it.contains(ACCESS) || it.contains("Authorization") })
+    }
+
+    @Test
+    fun videoDateIsOptionalMultipartPart() {
+        val part = MultipartBody.Part.createFormData("file", "video.mp4",
+            byteArrayOf(1, 2, 3).toRequestBody("video/mp4".toMediaType()))
+        repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"id":7}""")) }
+        val date = "2023-12-31T21:30:00.123Z".toRequestBody("text/plain".toMediaType())
+
+        apiServiceFactory.authFileService().uploadFile(part, null, date).execute()
+        val withDate = server.takeRequest().body.readUtf8()
+        assertTrue(withDate.contains("name=\"capturedAt\""))
+        assertTrue(withDate.contains("2023-12-31T21:30:00.123Z"))
+
+        apiServiceFactory.authFileService().uploadFile(part, null, null).execute()
+        val withoutDate = server.takeRequest().body.readUtf8()
+        assertTrue(!withoutDate.contains("name=\"capturedAt\""))
     }
 
     @Test

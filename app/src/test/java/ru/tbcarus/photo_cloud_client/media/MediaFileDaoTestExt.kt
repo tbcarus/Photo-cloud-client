@@ -11,5 +11,5 @@ suspend fun MediaFileDao.single(id: Long): MediaFile = requireNotNull(find(id)) 
 suspend fun MediaFileDao.applyScan(file: MediaFile, size: Long, lastModified: Long, displayName: String = file.displayName) =
     applyScannedMetadata(
         file.uri, displayName, file.relativePath, file.mimeType,
-        size, file.createdAt, lastModified
+        size, file.createdAt, file.dateTaken, lastModified
     )

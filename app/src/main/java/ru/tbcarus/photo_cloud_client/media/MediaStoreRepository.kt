@@ -148,7 +148,8 @@ class MediaStoreRepository @Inject constructor(
                                 size         = size,
                                 createdAt    = createdAt,
                                 lastModified = lastModified,
-                                collection = collection
+                                collection = collection,
+                                dateTaken = dateTaken.takeIf { collection == MediaCollection.VIDEO && it > 0L }
                             )
                         )
                     } catch (e: Exception) {

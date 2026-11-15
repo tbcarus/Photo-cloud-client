@@ -30,7 +30,8 @@ data class UploadSessionRecord(
     val confirmedOffset: Long = 0,
     val cancelPending: Boolean = false,
     val collection: MediaCollection = MediaCollection.IMAGE,
-    val backupSource: String? = null
+    val backupSource: String? = null,
+    val capturedAt: String? = null
 )
 
 @Dao

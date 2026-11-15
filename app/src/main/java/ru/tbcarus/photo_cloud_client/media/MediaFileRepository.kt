@@ -178,6 +178,7 @@ class MediaFileRepository @Inject constructor(
         lastModified = lastModified,
         checksum     = null,
         status       = MediaFileStatus.PENDING,
-        collection   = collection
+        collection   = collection,
+        dateTaken    = dateTaken
     )
 }

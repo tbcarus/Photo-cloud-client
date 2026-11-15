@@ -77,7 +77,7 @@ open class FolderBackupRemote @Inject constructor(
         val text = "text/plain".toMediaType()
         return request {
             fileService()
-                .uploadBackupFile(file, folderId.toString().toRequestBody(text), backupSource.toRequestBody(text))
+                .uploadBackupFile(file, folderId.toString().toRequestBody(text), backupSource.toRequestBody(text), null)
         }
     }
 

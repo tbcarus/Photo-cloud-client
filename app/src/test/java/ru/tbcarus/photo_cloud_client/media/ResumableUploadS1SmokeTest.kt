@@ -8,6 +8,7 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.MultipartBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertArrayEquals
@@ -23,6 +24,7 @@ import org.robolectric.annotation.Config
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import ru.tbcarus.photo_cloud_client.api.UploadSessionService
+import ru.tbcarus.photo_cloud_client.api.FileService
 import ru.tbcarus.photo_cloud_client.backup.BackupAccount
 import ru.tbcarus.photo_cloud_client.backup.BackupAccountProvider
 import ru.tbcarus.photo_cloud_client.core.db.AppDatabase
@@ -38,6 +40,7 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.nio.ByteBuffer
 import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -149,6 +152,46 @@ class ResumableUploadS1SmokeTest {
             val download = request(http, baseUrl, "GET", "api/v1/files/${saved.id}/download", token = token)
             assertEquals(200, download.code)
             assertArrayEquals(bytes, download.body)
+
+            val authClient = OkHttpClient.Builder().addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $token").build())
+            }.build()
+            val fileService = Retrofit.Builder().baseUrl(baseUrl).client(authClient)
+                .addConverterFactory(GsonConverterFactory.create()).build().create(FileService::class.java)
+            fun mp4(size: Int): ByteArray = ByteBuffer.allocate(size).apply {
+                putInt(24); put("ftypisom".toByteArray()); putInt(0); put("isomiso2".toByteArray())
+            }.array()
+            val multipartBytes = mp4(128)
+            val multipart = fileService.uploadFile(
+                MultipartBody.Part.createFormData("file", "a5-small.mp4",
+                    multipartBytes.toRequestBody("video/mp4".toMediaType())), null,
+                "2023-12-31T21:30:00.123Z".toRequestBody("text/plain".toMediaType())
+            ).execute()
+            assertEquals(200, multipart.code())
+            assertEquals("2023-12-31T21:30:00.123", multipart.body()?.capturedAt)
+
+            val videoBytes = mp4(2048)
+            val videoHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(videoBytes))
+            val videoSource = object : CameraUploadSource(ApplicationProvider.getApplicationContext(), mock(MediaStreamOpener::class.java)) {
+                override fun originalMode() = false
+                override fun state(record: UploadSessionRecord) = CameraSourceState.Current
+                override fun open(record: UploadSessionRecord, offset: Long): InputStream =
+                    ByteArrayInputStream(videoBytes, offset.toInt(), videoBytes.size - offset.toInt())
+            }
+            val videoUpload = ResumableUpload(testDb.uploadSessionDao(), testDb.mediaFileDao(), accounts, api, videoSource, wifi)
+            val video = file.copy(mediaStoreId = 43, uri = "content://media/external/video/media/43",
+                displayName = "a5-large.mp4", mimeType = "video/mp4", size = videoBytes.size.toLong(),
+                checksum = videoHash, collection = MediaCollection.VIDEO, dateTaken = 1_704_067_200_123L)
+            var videoResult: ResumableResult = ResumableResult.Retry
+            repeat(15) {
+                if (videoResult !is ResumableResult.Complete) {
+                    videoResult = videoUpload.camera(video, folderId, WorkBudget.UNLIMITED) { false }
+                    if (videoResult !is ResumableResult.Complete) kotlinx.coroutines.delay(1_000)
+                }
+            }
+            assertTrue("A5 resumable result=$videoResult; log=${String(Files.readAllBytes(log)).takeLast(1000)}",
+                videoResult is ResumableResult.Complete)
+            assertEquals("2024-01-01T00:00:00.123", (videoResult as ResumableResult.Complete).file.capturedAt)
 
             val root = request(http, baseUrl, "GET", "api/v1/folders/root", token = token)
             assertEquals(200, root.code)

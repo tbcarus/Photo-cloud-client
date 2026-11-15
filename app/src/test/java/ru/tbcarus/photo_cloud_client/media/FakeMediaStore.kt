@@ -38,7 +38,8 @@ class FakeMediaStore private constructor(
         val mimeType: String = "image/jpeg",
         /** Байты оригинала; null — совпадают с [bytes]. Обычный поток отдаёт [bytes], как Android с затёртыми геоданными. */
         @Volatile var originalBytes: ByteArray? = null,
-        val collection: MediaCollection = MediaCollection.IMAGE
+        val collection: MediaCollection = MediaCollection.IMAGE,
+        @Volatile var dateTakenMs: Long? = dateModifiedSec * 1000L
     ) {
         /** Ошибка обычного открытия потока (например, отозван доступ к фото). */
         @Volatile var openFailure: (() -> Exception)? = null
@@ -166,7 +167,7 @@ class FakeMediaStore private constructor(
             MediaStore.Images.Media.RELATIVE_PATH -> image.relativePath
             MediaStore.Images.Media.MIME_TYPE -> image.mimeType
             MediaStore.Images.Media.SIZE -> image.size
-            MediaStore.Images.Media.DATE_TAKEN -> image.lastModifiedMs
+            MediaStore.Images.Media.DATE_TAKEN -> image.dateTakenMs
             MediaStore.Images.Media.DATE_MODIFIED -> image.dateModifiedSec
             MediaStore.Images.Media.DATE_ADDED -> image.dateModifiedSec
             else -> null

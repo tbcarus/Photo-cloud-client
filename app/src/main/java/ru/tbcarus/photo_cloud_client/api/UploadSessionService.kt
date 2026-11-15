@@ -17,7 +17,8 @@ data class CreateUploadSessionRequest(
     val originalFilename: String,
     val size: Long,
     val checksum: String,
-    val backupSource: String? = null
+    val backupSource: String? = null,
+    val capturedAt: String? = null
 )
 
 data class UploadSessionDto(

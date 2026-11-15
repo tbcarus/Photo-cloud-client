@@ -299,15 +299,16 @@ class FileUploadRepository @Inject constructor(
         budget: WorkBudget
     ): Response<FileItemDto> {
         val filePart = createFilePart(file)
+        val capturedAtPart = file.videoCapturedAt()?.toRequestBody("text/plain".toMediaTypeOrNull())
         try {
-            return fileService().uploadFile(filePart, folderIdPart).execute()
+            return fileService().uploadFile(filePart, folderIdPart, capturedAtPart).execute()
         } catch (e: IOException) {
             Log.w(TAG, "Сетевая ошибка upload, mediaStoreId=${file.mediaStoreId}: ${e.javaClass.name}: ${e.message}")
             currentCoroutineContext().ensureActive()
             if (budget.isExhausted()) throw e
         }
         // Retrofit Call одноразовый — для повтора нужен новый.
-        return fileService().uploadFile(filePart, folderIdPart).execute()
+        return fileService().uploadFile(filePart, folderIdPart, capturedAtPart).execute()
     }
 
     private suspend fun fileService() = if (::automaticBackupNetwork.isInitialized) {

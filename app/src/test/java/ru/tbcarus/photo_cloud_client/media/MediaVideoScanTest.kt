@@ -56,6 +56,21 @@ class MediaVideoScanTest {
             dao.getReadableByStatusInIdOrder(MediaFileStatus.PENDING, 10, false, true).map { it.uri })
     }
 
+    @Test fun videoKeepsRawDateTakenApartFromFallbackCreatedAt() = runBlocking {
+        val video = store.add(video(21))
+        video.dateTakenMs = 1_704_067_200_123L
+        repository.scanCameraMedia()
+        assertEquals(video.dateTakenMs, dao.getByUri(video.uri.toString())?.dateTaken)
+        assertEquals("2024-01-01T00:00:00.123Z", dao.getByUri(video.uri.toString())?.videoCapturedAt())
+
+        video.dateTakenMs = 0
+        repository.scanCameraMedia()
+        val row = dao.getByUri(video.uri.toString())!!
+        assertNull(row.dateTaken)
+        assertEquals(video.lastModifiedMs, row.createdAt)
+        assertNull(row.videoCapturedAt())
+    }
+
     @Test fun changedAndDeletedVideoAreHandledWithinVideoCollection() = runBlocking {
         val first = store.add(video(1))
         val second = store.add(video(2))

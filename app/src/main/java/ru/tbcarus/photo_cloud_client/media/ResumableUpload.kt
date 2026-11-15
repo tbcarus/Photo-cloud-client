@@ -191,7 +191,8 @@ class ResumableUpload @Inject constructor(
                 uri = file.uri, folderId = folderId,
                 originalFilename = file.displayName.ifBlank { "file_${file.mediaStoreId}" },
                 size = file.size, lastModified = file.lastModified,
-                originalMode = originalMode, checksum = checksum, collection = file.collection
+                originalMode = originalMode, checksum = checksum, collection = file.collection,
+                capturedAt = file.videoCapturedAt()
             )
             when (source.state(record)) {
                 CameraSourceState.Current -> sessions.insert(record)
@@ -443,7 +444,7 @@ class ResumableUpload @Inject constructor(
     }
 
     private fun UploadSessionRecord.createRequest() = CreateUploadSessionRequest(
-        clientRequestId, folderId, originalFilename, size, checksum, backupSource
+        clientRequestId, folderId, originalFilename, size, checksum, backupSource, capturedAt
     )
 
     private fun UploadSessionDto.valid(size: Long): UploadSessionDto? =

@@ -69,6 +69,7 @@ class ResumableUploadTest {
     private val patches = mutableListOf<Int>()
     private val createIds = mutableListOf<String>()
     private val backupSources = mutableListOf<String?>()
+    private val capturedDates = mutableListOf<String?>()
     private val openedOffsets = mutableListOf<Long>()
     private val creates = AtomicInteger()
     private val completes = AtomicInteger()
@@ -154,6 +155,19 @@ class ResumableUploadTest {
         // Успешная сессия остаётся до подтверждения обработки результата Загрузчиком.
         assertEquals(MediaCollection.VIDEO,
             db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single().collection)
+    }
+
+    @Test fun videoLostCreateReusesFrozenDateEvenIfMediaStoreDateChanges() = runBlocking {
+        loseCreate = true
+        val video = file().copy(uri = "content://media/external/video/media/42", displayName = "video.mp4",
+            mimeType = "video/mp4", collection = MediaCollection.VIDEO, dateTaken = 1_704_067_200_123L)
+        assertEquals(ResumableResult.Retry, uploader.camera(video, 7, WorkBudget.UNLIMITED) { false })
+        val saved = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        assertEquals("2024-01-01T00:00:00.123Z", saved.capturedAt)
+        assertTrue(uploader.camera(video.copy(dateTaken = 1_704_067_201_000L), 7,
+            WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(listOf(saved.clientRequestId, saved.clientRequestId), createIds)
+        assertEquals(listOf(saved.capturedAt, saved.capturedAt), capturedDates)
     }
 
     @Test fun lostCreateResponseReusesPersistedRequestId() = runBlocking {
@@ -393,6 +407,7 @@ class ResumableUploadTest {
                 val body = JSONObject(request.body.readUtf8())
                 createIds += body.getString("clientRequestId")
                 backupSources += body.optString("backupSource").takeUnless { it.isEmpty() }
+                capturedDates += body.optString("capturedAt").takeUnless { it.isEmpty() }
                 if (loseCreate) {
                     loseCreate = false
                     MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
