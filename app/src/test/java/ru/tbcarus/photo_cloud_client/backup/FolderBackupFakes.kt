@@ -136,6 +136,7 @@ class FakeLibraryServer : Dispatcher() {
                           val source: String) {
         val bytes = ByteArrayOutputStream()
         var result: File? = null
+        var error: String? = null
     }
     private val sessions = HashMap<String, Session>()
     /** Имена из PATCH файлов в порядке запросов. */
@@ -150,6 +151,7 @@ class FakeLibraryServer : Dispatcher() {
     var onUpload: (String) -> Unit = {}
     /** После сохранения файла, до ответа: гибель клиента здесь теряет ответ успешного upload. */
     var afterUpload: (File) -> Unit = {}
+    var afterSessionCompleted: (File) -> Unit = {}
 
     /** Ответ следующего PATCH теряется после переименования. */
     var dropNextRename = false
@@ -357,12 +359,17 @@ class FakeLibraryServer : Dispatcher() {
                 if (session.result == null) {
                     val existing = fileAt(session.folderId, session.name)
                     session.result = existing?.takeIf { it.checksum == session.checksum }
-                        ?: if (existing != null) return error(409, "CONFLICT")
+                        ?: if (existing != null) {
+                            session.error = "DESTINATION_UNAVAILABLE"
+                            return json(sessionJson(session).toString())
+                        }
                         else File(nextId++, session.folderId, session.name, session.bytes.toByteArray()).also { files[it.id] = it }
+                    afterSessionCompleted(session.result!!)
                 }
                 json(sessionJson(session).toString())
             }
             request.method == "DELETE" -> {
+                if (session.result != null) return error(409, "UPLOAD_ALREADY_COMPLETED")
                 sessions.entries.removeIf { it.value.id == id }
                 MockResponse().setResponseCode(204)
             }
@@ -372,7 +379,8 @@ class FakeLibraryServer : Dispatcher() {
 
     private fun sessionJson(session: Session) = JSONObject()
         .put("id", session.id).put("confirmedOffset", session.bytes.size()).put("maxChunkSizeBytes", 8 * 1024 * 1024)
-        .put("state", if (session.result == null) "UPLOADING" else "COMPLETED")
+        .put("state", if (session.error != null) "FAILED" else if (session.result == null) "UPLOADING" else "COMPLETED")
+        .put("error", session.error ?: JSONObject.NULL)
         .put("result", session.result?.let(::fileJson) ?: JSONObject.NULL)
 
     /** UUID активного источника, к дереву которого относится папка; "" — папка вне активного дерева. */

@@ -72,6 +72,7 @@ open class FolderBackupEngine @Inject constructor(
         const val TOO_DEEP = "Слишком глубокая вложенность"
         const val SOURCE_DISABLED = "Источник отключён на сервере"
         const val SOURCE_GONE = "Папка источника не найдена на сервере"
+        const val DESTINATION_UNAVAILABLE = "DESTINATION_UNAVAILABLE: назначение занято; сверка при следующем обходе"
     }
 
     private enum class Turn { PROGRESS, IDLE, STOP, RETRY, ACCOUNT_CHANGED }
@@ -323,6 +324,7 @@ open class FolderBackupEngine @Inject constructor(
             metadataChanged -> BackupFileStatus.PENDING
             unreliable && known.status == BackupFileStatus.SYNCED -> BackupFileStatus.PENDING
             known.status == BackupFileStatus.FAILED || known.status == BackupFileStatus.UPLOADING -> BackupFileStatus.PENDING
+            known.status == BackupFileStatus.CONFLICT && known.failureReason == DESTINATION_UNAVAILABLE -> BackupFileStatus.PENDING
             else -> known.status
         }
         val reason = when {
@@ -465,23 +467,30 @@ open class FolderBackupEngine @Inject constructor(
         tree.updateFile(hashed)
         if (SyncConfig.uploadSizeClass(read.size) == UploadSizeClass.RESUMABLE) {
             if (!::resumableUpload.isInitialized) return back(hashed, Turn.RETRY)
-            return when (val result = resumableUpload.saf(hashed, run.source.sourceUuid, uri.toString(), serverFolderId, budget) {
+            val result = resumableUpload.saf(hashed, run.source.sourceUuid, uri.toString(), serverFolderId, budget) {
                 budget.isExhausted() || accounts.current() != account ||
                     sources.get(run.source.id)?.registrationState != RegistrationState.ACTIVE
-            }) {
-                is ResumableResult.Complete -> uploaded(run, hashed, result.file).also {
-                    if (it == Turn.PROGRESS) resumableUpload.forgetSaf(hashed)
-                }
+            }
+            // В том числе отмена могла атомарно закрепить старую публикацию или записать конфликт.
+            val current = tree.file(hashed.id) ?: return Turn.STOP
+            if (current.status == BackupFileStatus.CONFLICT) return Turn.PROGRESS
+            if (result !is ResumableResult.Complete && current.serverFileId != hashed.serverFileId) return Turn.PROGRESS
+            return when (result) {
+                is ResumableResult.Complete -> if (current.serverFileId == result.file.id)
+                    uploaded(run, current, result.file) else Turn.PROGRESS
                 ResumableResult.Progress -> {
-                    tree.updateFile(hashed.copy(status = if (hashed.status == BackupFileStatus.UPLOADING)
-                        BackupFileStatus.PENDING else hashed.status))
+                    tree.updateFile(current.copy(status = if (current.status == BackupFileStatus.UPLOADING)
+                        BackupFileStatus.PENDING else current.status))
                     if (budget.isExhausted()) Turn.PROGRESS else Turn.RETRY
                 }
-                ResumableResult.Retry -> back(hashed, Turn.RETRY)
-                ResumableResult.SourceChanged -> back(hashed, Turn.RETRY)
-                ResumableResult.ChecksumMismatch -> finish(hashed, BackupFileStatus.FAILED, CHANGED_DURING_UPLOAD)
-                ResumableResult.ManagedTree -> back(hashed, recheck(run))
-                is ResumableResult.Failed -> finish(hashed, BackupFileStatus.SKIPPED, "Server отклонил сессию: ${result.reason}")
+                ResumableResult.Retry -> back(current, Turn.RETRY)
+                ResumableResult.SourceChanged -> back(current, Turn.RETRY)
+                ResumableResult.ChecksumMismatch -> finish(current, BackupFileStatus.FAILED, CHANGED_DURING_UPLOAD)
+                ResumableResult.ManagedTree -> back(current, recheck(run))
+                is ResumableResult.Failed -> if (result.detail == "DESTINATION_UNAVAILABLE")
+                    reconcileDestination(run, current, serverFolderId, prior)
+                else finish(current, if (result.detail == null) BackupFileStatus.SKIPPED else BackupFileStatus.CONFLICT,
+                    "Server отклонил сессию: ${result.detail ?: result.reason}")
             }
         }
         return when (val result = send(run, hashed, serverFolderId, budget)) {
@@ -507,6 +516,36 @@ open class FolderBackupEngine @Inject constructor(
     }
 
     // --- Архивирование прежней версии ---
+
+    /** Терминальная сессия остаётся в Room до разрешения конфликта: повторяется только чтение Server. */
+    private suspend fun reconcileDestination(run: SourceRun, file: BackupFile, folderId: Long, prior: String?): Turn {
+        var page = 0
+        while (true) {
+            val result = remote.files(folderId, page)
+            if (result !is BackupResult.Ok) return back(file, Turn.RETRY)
+            val same = result.value.items.orEmpty().firstOrNull { it.originalFilename.equals(file.name, ignoreCase = true) }
+            if (same != null) {
+                val checksum = same.checksum?.lowercase()
+                if ((same.id ?: 0) > 0 && same.folderId == folderId && same.originalFilename == file.name &&
+                    checksum != null && (checksum == file.checksum || checksum == prior)) {
+                    val turn = if (checksum == file.checksum) uploaded(run, file, same)
+                    else finish(file.copy(serverFileId = same.id, syncedChecksum = checksum), BackupFileStatus.CHANGED, null)
+                    resumableUpload.forgetSaf(file)
+                    return turn
+                }
+                return finish(file, BackupFileStatus.CONFLICT, DESTINATION_UNAVAILABLE)
+            }
+            if (!result.value.hasNext) break
+            page++
+        }
+        val children = remote.children(folderId)
+        if (children !is BackupResult.Ok) return back(file, Turn.RETRY)
+        if (children.value.any { it.name.equals(file.name, ignoreCase = true) })
+            return finish(file, BackupFileStatus.CONFLICT, DESTINATION_UNAVAILABLE)
+        // Причина устранена: следующий ход вправе создать новую сессию.
+        resumableUpload.forgetSaf(file)
+        return finish(file, BackupFileStatus.PENDING, null)
+    }
 
     /**
      * Прежняя версия ищется по сохранённому ID, а не по имени: ID, папка, исходное имя и checksum должны совпасть

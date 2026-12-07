@@ -8,6 +8,12 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface BackupSourceDao {
 
+    @Query("""
+        UPDATE backup_sources SET registrationError = :reason
+        WHERE serverUrl = :serverUrl AND accountId = :accountId AND sourceUuid = :sourceUuid
+    """)
+    suspend fun publicationError(serverUrl: String, accountId: String, sourceUuid: String?, reason: String)
+
     @Insert
     suspend fun insert(source: BackupSource): Long
 

@@ -222,7 +222,7 @@ class FolderBackupEngineTest {
         `when`(wifi.current()).thenReturn(null, network)
         val uploader = ResumableUpload(db.uploadSessionDao(), db.mediaFileDao(), accounts, api,
             CameraUploadSource(context, mock(MediaStreamOpener::class.java)), wifi)
-        uploader.safSource = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), tree, access)
+        uploader.safSource = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), tree, access, db)
         engine.resumableUpload = uploader
 
         assertTrue(run().retry)

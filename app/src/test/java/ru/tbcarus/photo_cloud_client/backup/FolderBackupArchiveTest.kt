@@ -1,6 +1,7 @@
 package ru.tbcarus.photo_cloud_client.backup
 
 import android.app.Application
+import android.net.Network
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineStart
@@ -19,6 +20,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import ru.tbcarus.photo_cloud_client.core.db.AppDatabase
@@ -27,6 +29,14 @@ import ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
 import ru.tbcarus.photo_cloud_client.di.BaseUrlProvider
 import ru.tbcarus.photo_cloud_client.media.SyncClock
 import ru.tbcarus.photo_cloud_client.media.WorkBudget
+import ru.tbcarus.photo_cloud_client.media.SyncConfig
+import ru.tbcarus.photo_cloud_client.media.ResumableUpload
+import ru.tbcarus.photo_cloud_client.media.CameraUploadSource
+import ru.tbcarus.photo_cloud_client.media.MediaStreamOpener
+import ru.tbcarus.photo_cloud_client.media.WifiUploadNetwork
+import ru.tbcarus.photo_cloud_client.api.UploadSessionService
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
 import java.net.InetAddress
 import java.time.Instant
 import java.util.UUID
@@ -567,6 +577,91 @@ class FolderBackupArchiveTest {
         assertEquals(18, fake.files.size)
         assertTrue(db.backupTreeDao().files(sourceId).all { it.status == BackupFileStatus.SYNCED })
         ids.forEachIndexed { i, id -> assertEquals("f${i + 1}_20261104-120000.txt", fake.files.getValue(id).name) }
+    }
+
+    @Test
+    fun resumableCompletedBeforeRoomThenChangedRecoversThroughLostArchiveResponse() = runBlocking {
+        val original = ByteArray((SyncConfig.MULTIPART_MAX_BYTES + 1).toInt()) { (it % 251).toByte() }
+        tree.file(NAME, "x").bytes = original
+        engine = resumableEngine()
+        killDuring { kill -> fake.afterSessionCompleted = { kill() } }
+        val old = fake.fileAt(serverRoot, NAME)!!
+        assertNull(row(NAME).serverFileId)
+        assertEquals(1, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).size)
+        assertEquals(FakeLibraryServer.sha256(original), old.checksum)
+
+        fake.afterSessionCompleted = {}
+        change(NAME, "new version")
+        // Отдельный экземпляр восстанавливает квитанцию DELETE 409 -> GET, до архивирования.
+        engine = resumableEngine()
+        assertTrue(engine.resumableUpload.cleanupSaf())
+        assertEquals(old.id, row(NAME).serverFileId)
+        assertEquals(old.checksum, row(NAME).syncedChecksum)
+        assertEquals(BackupFileStatus.PENDING, row(NAME).status)
+        assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
+        assertTrue(engine.resumableUpload.cleanupSaf())
+
+        // Новый запуск после commit квитанции; ещё одна остановка после серверного переименования.
+        engine = resumableEngine()
+        killDuring { kill -> fake.afterRename = { kill() } }
+        assertEquals(BackupFileStatus.ARCHIVING, row(NAME).status)
+        assertEquals(ARCHIVE_1, old.name)
+        fake.afterRename = {}
+        now = T2
+        engine = resumableEngine()
+        repeat(3) { assertFalse(run().retry) }
+        assertEquals(listOf(ARCHIVE_1), fake.renames)
+        assertEquals(2, fake.files.size)
+        assertEquals(old.id, fake.fileAt(serverRoot, ARCHIVE_1)!!.id)
+        assertEquals(FakeLibraryServer.sha256(original), old.checksum)
+        val latest = fake.fileAt(serverRoot, NAME)!!
+        assertNotEquals(old.id, latest.id)
+        assertEquals(sha("new version"), latest.checksum)
+        assertEquals(latest.id, row(NAME).serverFileId)
+        assertEquals(BackupFileStatus.SYNCED, row(NAME).status)
+        assertEquals(1, fake.sessionCreates.size)
+    }
+
+    @Test
+    fun resumableDestinationConflictOnlyReadsUntilDestinationIsFreed() = runBlocking {
+        val content = ByteArray((SyncConfig.MULTIPART_MAX_BYTES + 1).toInt()) { 7 }
+        tree.file(NAME, "x").bytes = content
+        val foreign = fake.putFile(serverRoot, NAME, "foreign")
+        engine = resumableEngine()
+        assertFalse(run().retry)
+        assertEquals(BackupFileStatus.CONFLICT, row(NAME).status)
+        assertEquals(FolderBackupEngine.DESTINATION_UNAVAILABLE, row(NAME).failureReason)
+        val sent = fake.sessionPatches.toList()
+        repeat(3) {
+            engine = resumableEngine()
+            assertFalse(run().retry)
+        }
+        assertEquals(1, fake.sessionCreates.size)
+        assertEquals(sent, fake.sessionPatches)
+        assertEquals(1, fake.files.size)
+        assertTrue(fake.renames.isEmpty())
+        fake.files.remove(foreign.id)
+        engine = resumableEngine()
+        assertFalse(run().retry)
+        assertEquals(2, fake.sessionCreates.size)
+        assertEquals(BackupFileStatus.SYNCED, row(NAME).status)
+        assertEquals(FakeLibraryServer.sha256(content), row(NAME).syncedChecksum)
+        assertEquals(1, fake.files.size)
+    }
+
+    private fun resumableEngine(): FolderBackupEngine {
+        val service = Retrofit.Builder().baseUrl(server.url("/"))
+            .client(OkHttpClient.Builder().retryOnConnectionFailure(false).build())
+            .addConverterFactory(GsonConverterFactory.create()).build().create(UploadSessionService::class.java)
+        val api = mock(ApiServiceFactory::class.java)
+        val network = mock(Network::class.java)
+        `when`(api.authUploadSessionService(account.serverUrl, network)).thenReturn(service)
+        val wifi = mock(WifiUploadNetwork::class.java)
+        `when`(wifi.current()).thenReturn(network)
+        val uploader = ResumableUpload(db.uploadSessionDao(), db.mediaFileDao(), accounts, api,
+            CameraUploadSource(context, mock(MediaStreamOpener::class.java)), wifi)
+        uploader.safSource = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), tree, access, db)
+        return newEngine().also { it.resumableUpload = uploader }
     }
 
     private fun newEngine() =

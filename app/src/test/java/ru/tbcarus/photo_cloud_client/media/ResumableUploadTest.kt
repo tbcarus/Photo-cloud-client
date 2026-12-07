@@ -29,6 +29,7 @@ import org.robolectric.annotation.Config
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import ru.tbcarus.photo_cloud_client.api.UploadSessionService
+import ru.tbcarus.photo_cloud_client.api.models.FileItemDto
 import ru.tbcarus.photo_cloud_client.backup.BackupAccount
 import ru.tbcarus.photo_cloud_client.backup.BackupAccountProvider
 import ru.tbcarus.photo_cloud_client.backup.BackupFile
@@ -89,6 +90,7 @@ class ResumableUploadTest {
     private var loseComplete = false
     private var challengePatch = false
     private var completed = false
+    private var finalizing = false
     private val bytes = ByteArray(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt() + 3) { (it % 251).toByte() }
 
     @Before fun setUp() {
@@ -367,6 +369,106 @@ class ResumableUploadTest {
         assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
     }
 
+    @Test fun safCompletedCancellationSavesOldVersionBeforeDeletingSession() = runBlocking {
+        val file = safFile()
+        uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { true }
+        // Server успел завершить передачу, а Room ещё не получила квитанцию.
+        completed = true
+        offset.set(bytes.size.toLong())
+        safTree.at("large.bin").lastModified = 2
+        db.backupTreeDao().updateFile(file.copy(lastModified = 2, checksum = "b".repeat(64)))
+        assertTrue(uploader.cleanupSaf())
+        val linked = db.backupTreeDao().file(file.id)!!
+        assertEquals(101L, linked.serverFileId)
+        assertEquals(checksum, linked.syncedChecksum)
+        assertEquals("b".repeat(64), linked.checksum)
+        assertEquals(BackupFileStatus.PENDING, linked.status)
+        assertEquals(1, cancels.get())
+        assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
+        assertTrue(uploader.cleanupSaf())
+        assertEquals(1, cancels.get())
+        assertTrue(patches.isEmpty())
+    }
+
+    @Test fun safReceiptCommitIsAtomicAndReplayAfterArchiveDoesNotRelink() = runBlocking {
+        val file = safFile()
+        uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { true }
+        val record = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        val receipt = FileItemDto(101, 7, "large.bin", size = bytes.size.toLong(), checksum = checksum)
+        // Сбой между UPDATE BackupFile и DELETE upload_sessions должен откатить обе записи.
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fail_receipt BEFORE DELETE ON upload_sessions BEGIN SELECT RAISE(ABORT, 'process interrupted'); END")
+        var interrupted = false
+        try { uploader.safSource.published(record, receipt) } catch (_: android.database.sqlite.SQLiteException) { interrupted = true }
+        assertTrue(interrupted)
+        assertEquals(null, db.backupTreeDao().file(file.id)!!.serverFileId)
+        assertEquals(record, db.uploadSessionDao().get(record.clientRequestId))
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_receipt")
+        val restarted = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), safTree, safAccess, db)
+        assertTrue(restarted.published(record, receipt))
+        assertEquals(101L, db.backupTreeDao().file(file.id)!!.serverFileId)
+        assertEquals(null, db.uploadSessionDao().get(record.clientRequestId))
+        val archived = file.copy(status = BackupFileStatus.ARCHIVED, archiveFileId = 101,
+            archiveChecksum = checksum, archiveName = "large_old.bin")
+        db.backupTreeDao().updateFile(archived)
+        assertTrue(restarted.published(record, receipt))
+        assertEquals(archived, db.backupTreeDao().file(file.id))
+    }
+
+    @Test fun safReceiptWithWrongVersionOrDestinationIsNotAssigned() = runBlocking {
+        val file = safFile()
+        uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { true }
+        val record = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        val wrong = FileItemDto(101, 99, "large.bin", size = bytes.size.toLong(), checksum = checksum)
+        assertEquals(false, uploader.safSource.published(record, wrong))
+        assertEquals(null, db.backupTreeDao().file(file.id)!!.serverFileId)
+        assertEquals(BackupFileStatus.CONFLICT, db.backupTreeDao().file(file.id)!!.status)
+        assertEquals(SafUploadSource.PUBLICATION_CONFLICT, db.backupTreeDao().file(file.id)!!.failureReason)
+        assertEquals(record, db.uploadSessionDao().get(record.clientRequestId))
+        assertTrue(uploader.cleanupSaf())
+        assertEquals(0, cancels.get())
+    }
+
+    @Test fun safFinalizingCancellationWaitsForReceiptWithoutSendingBytes() = runBlocking {
+        val file = safFile()
+        uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { true }
+        finalizing = true
+        safTree.at("large.bin").lastModified = 2
+        assertEquals(false, uploader.cleanupSaf())
+        assertEquals(1, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).size)
+        assertEquals(null, db.backupTreeDao().file(file.id)!!.serverFileId)
+        finalizing = false
+        completed = true
+        assertTrue(uploader.cleanupSaf())
+        assertEquals(101L, db.backupTreeDao().file(file.id)!!.serverFileId)
+        assertTrue(patches.isEmpty())
+    }
+
+    @Test fun safOrphanReceiptStopsWithVisibleSourceErrorAndKeepsSession() = runBlocking {
+        val file = safFile()
+        uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { true }
+        val record = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        db.openHelper.writableDatabase.execSQL("DELETE FROM backup_files WHERE id = ${file.id}")
+        completed = true
+        assertTrue(uploader.cleanupSaf())
+        assertEquals(SafUploadSource.PUBLICATION_CONFLICT, db.backupSourceDao().get(safSourceId)!!.registrationError)
+        assertTrue(uploader.cleanupSaf())
+        assertEquals(1, cancels.get())
+        assertEquals(record.clientRequestId, db.uploadSessionDao().get(record.clientRequestId)!!.clientRequestId)
+        assertTrue(db.backupTreeDao().files(safSourceId).isEmpty())
+    }
+
+    @Test fun safRepeatedReceiptForLinkedVersionRequiresCurrentSourceCheck() = runBlocking {
+        val file = safFile()
+        uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { true }
+        db.backupTreeDao().updateFile(file.copy(serverFileId = 101, syncedChecksum = checksum, status = BackupFileStatus.SYNCED))
+        completed = true
+        safTree.at("large.bin").lastModified = 2
+        assertTrue(uploader.cleanupSaf())
+        assertEquals(BackupFileStatus.PENDING, db.backupTreeDao().file(file.id)!!.status)
+        assertEquals(101L, db.backupTreeDao().file(file.id)!!.serverFileId)
+        assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
+    }
+
     private suspend fun safFile(): BackupFile {
         val context = ApplicationProvider.getApplicationContext<Application>()
         safTree = FakeTree(context, "Docs")
@@ -387,7 +489,7 @@ class ResumableUploadTest {
             lastModified = 1, checksum = checksum, serverFileId = null, syncedChecksum = null,
             status = BackupFileStatus.PENDING, failureReason = null, lastFailureAt = null, seenGeneration = 1, missingSince = null)
         val id = db.backupTreeDao().insertFile(file)
-        uploader.safSource = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), safTree, safAccess)
+        uploader.safSource = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), safTree, safAccess, db)
         return file.copy(id = id)
     }
 
@@ -444,7 +546,7 @@ class ResumableUploadTest {
             }
             request.method == "DELETE" && path.endsWith(sessionId) -> {
                 cancels.incrementAndGet()
-                MockResponse().setResponseCode(if (completed) 409 else 200)
+                MockResponse().setResponseCode(if (completed || finalizing) 409 else 200)
                     .setHeader("Content-Type", "application/json").setBody("{}")
             }
             else -> MockResponse().setResponseCode(404)
@@ -452,5 +554,5 @@ class ResumableUploadTest {
     }
 
     private fun dto(): MockResponse = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
-        .setBody("""{"id":"$sessionId","confirmedOffset":${offset.get()},"state":"${if (completed) "COMPLETED" else "UPLOADING"}","maxChunkSizeBytes":16777216,"result":${if (completed) """{"id":101,"checksum":"$checksum"}""" else "null"}}""")
+        .setBody("""{"id":"$sessionId","confirmedOffset":${offset.get()},"state":"${if (completed) "COMPLETED" else if (finalizing) "FINALIZING" else "UPLOADING"}","maxChunkSizeBytes":16777216,"result":${if (completed) """{"id":101,"folderId":7,"originalFilename":"large.bin","size":${bytes.size},"checksum":"$checksum"}""" else "null"}}""")
 }

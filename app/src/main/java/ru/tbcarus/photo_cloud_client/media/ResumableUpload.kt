@@ -39,7 +39,7 @@ sealed interface ResumableResult {
     data object ChecksumMismatch : ResumableResult
     data object SourceChanged : ResumableResult
     data object ManagedTree : ResumableResult
-    data class Failed(val reason: FailureReason) : ResumableResult
+    data class Failed(val reason: FailureReason, val detail: String? = null) : ResumableResult
 }
 
 /** Устойчивый протокол Camera и SAF с отдельными адаптерами байтов. */
@@ -209,10 +209,11 @@ class ResumableUpload @Inject constructor(
         val account = accounts.current() ?: return false
         for (record in sessions.forAccount(account.serverUrl, account.accountId).filter { it.sourceKind == "SAF" }) {
             if (budget.isExhausted()) return false
+            if (safSource.publicationBlocked(record)) continue
             val state = safSource.currentState(record)
             if (record.cancelPending || state is CameraSourceState.Missing || state is CameraSourceState.Changed) {
                 sessions.requestCancel(record.clientRequestId)
-                if (!cancel(record, account)) return false
+                if (!cancel(record, account) && !safSource.publicationBlocked(record)) return false
             }
         }
         return true
@@ -230,6 +231,8 @@ class ResumableUpload @Inject constructor(
                 old.checksum != checksum) {
                 sessions.requestCancel(old.clientRequestId)
                 if (!cancel(old, account)) return ResumableResult.Retry
+                // Отмена могла закрепить COMPLETED старой версии: движок должен перечитать BackupFile.
+                return ResumableResult.SourceChanged
             }
         }
         var record = records.firstOrNull { !it.cancelPending && it.backupSource == sourceUuid && it.uri == uri &&
@@ -299,8 +302,16 @@ class ResumableUpload @Inject constructor(
             if (remote.confirmedOffset!! > record.confirmedOffset) progressed = true
             record = record.copy(serverSessionId = remote.id, confirmedOffset = remote.confirmedOffset)
             when (remote.state) {
-                "COMPLETED" -> return remote.result?.let { ResumableResult.Complete(it) } ?: pending()
+                "COMPLETED" -> {
+                    val result = remote.result ?: return pending()
+                    if (record.sourceKind == "SAF" && !safSource.published(record, result))
+                        return ResumableResult.Failed(FailureReason.HTTP_409, SafUploadSource.PUBLICATION_CONFLICT)
+                    return ResumableResult.Complete(result)
+                }
                 "FAILED" -> {
+                    // Сохраняем терминальную SAF-сессию до сверки назначения, иначе новый UUID отправит все байты снова.
+                    if (record.sourceKind == "SAF" && remote.error != "CHECKSUM_MISMATCH")
+                        return ResumableResult.Failed(FailureReason.HTTP_409, remote.error ?: "UPLOAD_FAILED")
                     sessions.delete(record.clientRequestId)
                     return if (remote.error == "CHECKSUM_MISMATCH") ResumableResult.ChecksumMismatch
                     else if (record.sourceKind == "MANUAL") ResumableResult.Failed(FailureReason.HTTP_409)
@@ -396,6 +407,13 @@ class ResumableUpload @Inject constructor(
             val response = (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).cancel(id).await()
             val completed = if (response.code() == 409) {
                 val state = (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).get(id).await()
+                if (record.sourceKind == "SAF" && state.isSuccessful) {
+                    when (state.body()?.state) {
+                        "COMPLETED" -> return state.body()?.result?.let { safSource.published(record, it) } ?: false
+                        "FAILED", "CANCELLED", "EXPIRED" -> { sessions.delete(record.clientRequestId); return true }
+                        else -> return false // FINALIZING ещё может опубликовать файл.
+                    }
+                }
                 state.isSuccessful && state.body()?.state == "COMPLETED"
             } else false
             if (response.isSuccessful || response.code() == 404 || completed) {
