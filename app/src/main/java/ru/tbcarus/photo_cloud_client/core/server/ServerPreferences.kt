@@ -5,6 +5,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import ru.tbcarus.photo_cloud_client.core.db.AppDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -18,13 +24,21 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 class ServerPreferences @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    @Inject lateinit var database: dagger.Lazy<AppDatabase>
+    private val addressMutex = Mutex()
+    private val OLD_URL = stringPreferencesKey("address_change_old_url")
+    private val ACCOUNT = stringPreferencesKey("address_change_account")
     private val IP_KEY = stringPreferencesKey("ip")
     private val PORT_KEY = stringPreferencesKey("port")
     private val BACKUP_NETWORK_KEY = stringPreferencesKey("backup_network_mode")
 
-    fun getIp(): Flow<String?> = context.dataStore.data.map { it[IP_KEY] }
+    fun connection(): Flow<Pair<String?, String?>> = context.dataStore.data.map {
+        val saved = recoverAddress()
+        saved[IP_KEY] to saved[PORT_KEY]
+    }
 
-    fun getPort(): Flow<String?> = context.dataStore.data.map { it[PORT_KEY] }
+    fun getIp(): Flow<String?> = connection().map { it.first }
+    fun getPort(): Flow<String?> = connection().map { it.second }
 
     fun backupNetworkMode(): Flow<BackupNetworkMode> = context.dataStore.data.map {
         if (it[BACKUP_NETWORK_KEY] == BackupNetworkMode.WIFI_AND_MOBILE.name) BackupNetworkMode.WIFI_AND_MOBILE
@@ -35,10 +49,37 @@ class ServerPreferences @Inject constructor(
         context.dataStore.edit { it[BACKUP_NETWORK_KEY] = mode.name }
     }
 
-    suspend fun saveConnection(ip: String, port: String) {
+    suspend fun saveConnection(ip: String, port: String) = addressMutex.withLock {
+        recoverLocked()
         context.dataStore.edit { preferences ->
             preferences[IP_KEY] = ip
             preferences[PORT_KEY] = port
         }
+        Unit
+    }
+    /** Журнал записан раньше Room: после гибели процесса повторяем идемпотентную транзакцию до выдачи URL. */
+    suspend fun rebindConnection(ip: String, port: String, oldUrl: String, account: String) = addressMutex.withLock {
+        withContext(NonCancellable) {
+            recoverLocked()
+            context.dataStore.edit {
+                it[IP_KEY] = ip
+                it[PORT_KEY] = port
+                it[OLD_URL] = oldUrl
+                it[ACCOUNT] = account
+            }
+            recoverLocked()
+        }
+        Unit
+    }
+
+    private suspend fun recoverAddress() = addressMutex.withLock { recoverLocked() }
+
+    private suspend fun recoverLocked(): androidx.datastore.preferences.core.Preferences {
+        val saved = context.dataStore.data.first()
+        val oldUrl = saved[OLD_URL] ?: return saved
+        val account = checkNotNull(saved[ACCOUNT])
+        val newUrl = checkNotNull(buildBaseUrl(saved[IP_KEY], saved[PORT_KEY]))
+        database.get().serverAddressDao().rebind(oldUrl, newUrl, account)
+        return context.dataStore.edit { it.remove(OLD_URL); it.remove(ACCOUNT) }
     }
 }

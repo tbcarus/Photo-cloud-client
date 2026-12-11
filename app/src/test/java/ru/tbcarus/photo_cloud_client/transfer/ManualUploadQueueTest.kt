@@ -86,6 +86,56 @@ class ManualUploadQueueTest {
         }
     }
 
+    @Test fun sessionStopPreservesLibraryJobsAndResumeDoesNotResendPublishedFile() = runBlocking {
+        val dbName = "manual-logout-${UUID.randomUUID()}.db"
+        val db = AppDatabase.build(context, dbName)
+        try {
+            val control = TransferControl()
+            val checksum = "a".repeat(64)
+            val published = mutableListOf<FileItemDto>()
+            val sent = mutableListOf<String>()
+            var stop = true
+            val docs = object : LocalDocuments(context) {
+                override fun hasPersistedRead(uri: Uri) = true
+                override fun describe(uri: Uri) = LocalFile(uri, uri.lastPathSegment, 3, "image/jpeg")
+                override fun lastModified(uri: Uri): Long? = 1
+                override fun open(uri: Uri): InputStream = ByteArrayInputStream("abc".toByteArray())
+            }
+            val remote = object : TransferRemote(Mockito.mock(ApiServiceFactory::class.java)) {
+                override suspend fun children(folderId: Long): RemoteResult<List<FolderDto>> = RemoteResult.Success(emptyList())
+                override suspend fun files(folderId: Long, page: Int): RemoteResult<FilePageDto> =
+                    RemoteResult.Success(FilePageDto(items = published.toList()))
+                override suspend fun upload(folderId: Long, name: String, body: RequestBody): RemoteResult<FileItemDto> {
+                    sent += name
+                    val receipt = FileItemDto(id = sent.size.toLong(), originalFilename = name, size = 3, checksum = checksum)
+                    published += receipt
+                    if (stop) control.stop()
+                    return RemoteResult.Success(receipt)
+                }
+            }
+            val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
+                override suspend fun current(): BackupAccount = account
+                override fun observe(): Flow<BackupAccount?> = flowOf(account)
+            }
+            val resumable = Mockito.mock(ResumableUpload::class.java)
+            Mockito.`when`(resumable.cleanupManual(account, WorkBudget.UNLIMITED)).thenReturn(true)
+            val queue = ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote, resumable,
+                Mockito.mock(ManualUploadScheduler::class.java))
+            val jobs = (1..2).map { n -> ManualUploadJob("job$n", account.serverUrl, account.accountId,
+                "content://test/$n.jpg", "$n.jpg", 3, "image/jpeg", 1, 7, false, checksum = checksum, createdAt = n.toLong()) }
+            db.manualUploadDao().insert(jobs)
+            try { control.run { queue.run(WorkBudget.UNLIMITED) }; org.junit.Assert.fail() }
+            catch (_: TransferControl.Stopped) { }
+            assertEquals(listOf("1.jpg"), sent)
+            assertTrue(jobs.all { db.manualUploadDao().get(it.id)?.status != ManualUploadJob.FAILED })
+            control.resume()
+            stop = false
+            assertFalse(control.run { queue.run(WorkBudget.UNLIMITED) })
+            assertEquals(listOf("1.jpg", "2.jpg"), sent)
+            assertTrue(jobs.all { db.manualUploadDao().get(it.id)?.status == ManualUploadJob.COMPLETED })
+        } finally { db.close(); context.deleteDatabase(dbName) }
+    }
+
     @Test fun unknownAndTooLargeFilesFailWithoutOpeningSource() = runBlocking {
         val name = "manual-sizes-${UUID.randomUUID()}.db"
         val db = AppDatabase.build(context, name)

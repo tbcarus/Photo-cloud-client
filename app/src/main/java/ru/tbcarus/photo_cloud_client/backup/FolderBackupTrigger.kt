@@ -10,7 +10,7 @@ import javax.inject.Singleton
 
 /**
  * Держит задачи резервирования папок в согласии с аккаунтом: старт процесса, вход и смена Server.
- * Есть активные источники текущего аккаунта — periodic включён и ставится разовый прогон (KEEP); иначе periodic отменён.
+ * Есть активные источники текущего аккаунта — periodic включён и ставится разовый прогон после завершающегося; иначе periodic отменён.
  * Регистрации источников не выполняет.
  */
 @Singleton
@@ -38,7 +38,7 @@ class FolderBackupTrigger @Inject constructor(
         Log.i(TAG, "Активных источников текущего аккаунта: $active (сервер ${account?.serverUrl ?: "не задан"})")
         if (active > 0) {
             scheduler.enqueuePeriodic()
-            scheduler.enqueue()
+            scheduler.resume()
         } else {
             scheduler.cancelPeriodic()
         }

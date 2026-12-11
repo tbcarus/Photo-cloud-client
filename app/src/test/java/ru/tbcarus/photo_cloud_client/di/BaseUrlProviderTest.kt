@@ -14,8 +14,7 @@ class BaseUrlProviderTest {
     private val ip = MutableStateFlow<String?>(null)
     private val port = MutableStateFlow<String?>(null)
     private val serverPreferences = mock(ServerPreferences::class.java).also {
-        `when`(it.getIp()).thenReturn(ip)
-        `when`(it.getPort()).thenReturn(port)
+        `when`(it.connection()).thenReturn(kotlinx.coroutines.flow.combine(ip, port) { a, b -> a to b })
     }
     private val provider = BaseUrlProvider(serverPreferences)
 

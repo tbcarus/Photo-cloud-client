@@ -110,8 +110,7 @@ class UploadWorkerServerAddressTest {
     @Test
     fun missingSettingsAreNotReplacedByStaleAddress() = runBlocking {
         val emptyPreferences = mock(ServerPreferences::class.java)
-        `when`(emptyPreferences.getIp()).thenReturn(flowOf(null))
-        `when`(emptyPreferences.getPort()).thenReturn(flowOf(null))
+        `when`(emptyPreferences.connection()).thenReturn(flowOf(null to null))
         val baseUrlProvider = BaseUrlProvider(emptyPreferences).apply { baseUrl = serverUrl() }
 
         val result = worker(baseUrlProvider).doWork()

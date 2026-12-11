@@ -184,6 +184,22 @@ class FolderBackupWorkerTest {
         assertEquals(WorkInfo.State.CANCELLED, periodic().single().state)
     }
 
+    @Test fun loginWhilePreviousRunFinishesDoesNotLoseResumeSignal() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        engine.steps += {
+            release.await()
+            FolderBackupRun(progress = false, remaining = true, retry = false)
+        }
+        scheduler.enqueue()
+        awaitUntil { oneTime().singleOrNull()?.state == WorkInfo.State.RUNNING }
+        scheduler.resume()
+        assertEquals(2, oneTime().size)
+        assertTrue(oneTime().any { it.state == WorkInfo.State.BLOCKED })
+        release.complete(Unit)
+        awaitUntil { calls.size == 2 && oneTime().all { it.state.isFinished } }
+        assertEquals(listOf(true, true), calls)
+    }
+
     private fun oneTime(): List<WorkInfo> = workManager.getWorkInfosForUniqueWork(FolderBackupScheduler.WORK_NAME).get()
 
     private fun periodic(): List<WorkInfo> = workManager.getWorkInfosForUniqueWork(FolderBackupScheduler.PERIODIC_WORK_NAME).get()

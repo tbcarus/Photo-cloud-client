@@ -1,5 +1,6 @@
 package ru.tbcarus.photo_cloud_client.media
 
+import ru.tbcarus.photo_cloud_client.api.FileService
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -311,10 +312,13 @@ class FileUploadRepository @Inject constructor(
         return fileService().uploadFile(filePart, folderIdPart, capturedAtPart).execute()
     }
 
-    private suspend fun fileService() = if (::automaticBackupNetwork.isInitialized) {
-        val network = automaticBackupNetwork.current() ?: throw IOException("Нет разрешённой сети для Camera backup")
-        apiServiceFactory.authFileService(network)
-    } else apiServiceFactory.authFileService()
+    private suspend fun fileService(): FileService {
+        currentCoroutineContext().ensureActive()
+        return if (::automaticBackupNetwork.isInitialized) {
+            val network = automaticBackupNetwork.current() ?: throw IOException("Нет разрешённой сети для Camera backup")
+            apiServiceFactory.authFileService(network)
+        } else apiServiceFactory.authFileService()
+    }
 
     /**
      * null — поток к файлу открывается; иначе конкретная permanent-причина FAILED.

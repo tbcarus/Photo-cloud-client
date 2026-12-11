@@ -1,6 +1,8 @@
 package ru.tbcarus.photo_cloud_client.auth
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import okhttp3.mockwebserver.Dispatcher
@@ -52,6 +54,7 @@ class AuthRepositoryLogoutTest {
     @Volatile
     private var failLogoutOf: String? = null
 
+    private var onLogout: () -> Unit = {}
     private lateinit var repository: AuthRepository
 
     @Before
@@ -66,6 +69,7 @@ class AuthRepositoryLogoutTest {
                     MockResponse().setResponseCode(401).setHeader("Content-Type", "application/json")
                         .setBody("""{"id":"00000000-0000-0000-0000-000000000000","code":"UNAUTHORIZED","message":"error"}""")
                 request.path == LOGOUT -> {
+                    onLogout()
                     val refresh = Regex("\"refreshToken\":\"([^\"]*)\"").find(request.body.readUtf8())!!.groupValues[1]
                     if (refresh == failLogoutOf) {
                         MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
@@ -130,18 +134,40 @@ class AuthRepositoryLogoutTest {
     }
 
     @Test
-    fun failedLogoutOfR2KeepsPairForRetry() = runBlocking {
+    fun failedLogoutOfR2StillEndsLocalSession() = runBlocking {
         failLogoutOf = "refresh-2"
-
         assertTrue(repository.logout().isFailure)
-        // Пара с R2 остаётся, чтобы повторный Logout отозвал её.
-        assertEquals(Tokens("new-access", "refresh-2"), storage.getTokens())
-
-        failLogoutOf = null
-        assertTrue(repository.logout().isSuccess)
-
-        assertEquals(listOf("refresh-1", "refresh-2"), loggedOut)
         assertNull(storage.getTokens())
+    }
+
+    @Test
+    fun unreachableServerStillEndsLocalSession() = runBlocking {
+        server.shutdown()
+        assertTrue(repository.logout().isFailure)
+        assertNull(storage.getTokens())
+    }
+
+    @Test fun logoutStopsActiveRunsBeforeServerReplyAndCannotClearNewLogin() = runBlocking {
+        acceptedAccess = setOf(OLD.accessToken)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        onLogout = { started.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        val running = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            repository.transferControl.run { kotlinx.coroutines.awaitCancellation() }
+        }
+        val logout = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async { repository.logout() }
+        try {
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertNull(storage.getTokens())
+            kotlinx.coroutines.withTimeout(5000) { running.join() }
+            assertTrue(running.isCancelled)
+            val next = Tokens("next-login", "next-refresh")
+            repository.saveTokens(next)
+            release.countDown()
+            assertTrue(logout.await().isSuccess)
+            assertEquals(next, storage.getTokens())
+            assertEquals(42, repository.transferControl.run { 42 })
+        } finally { release.countDown(); running.cancel(); logout.cancel() }
     }
 
     private fun refreshOk(body: String) = MockResponse()

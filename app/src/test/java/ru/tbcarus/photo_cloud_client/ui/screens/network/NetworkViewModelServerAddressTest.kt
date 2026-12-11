@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.ui.screens.network
 
+import ru.tbcarus.photo_cloud_client.auth.AuthRepository
+import ru.tbcarus.photo_cloud_client.core.storage.InMemoryTokenStorage
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +65,7 @@ class NetworkViewModelServerAddressTest {
         serverPreferences.saveConnection("127.0.0.1", server.port.toString())
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"message":"ok"}"""))
 
-        val viewModel = NetworkViewModel(baseUrlProvider, serverPreferences, serverRepository, periodicSyncCoordinator)
+        val viewModel = NetworkViewModel(baseUrlProvider, serverPreferences, serverRepository, periodicSyncCoordinator, AuthRepository(InMemoryTokenStorage(), baseUrlProvider, ApiServiceFactory(baseUrlProvider, OkHttpClient(), OkHttpClient(), OkHttpClient())))
         withTimeout(5_000) { viewModel.uiState.first { it.connectionStatus == ConnectionStatus.SUCCESS } }
 
         assertEquals("http://127.0.0.1:${server.port}/", baseUrlProvider.baseUrl)
@@ -76,7 +78,7 @@ class NetworkViewModelServerAddressTest {
     fun invalidAddressInUiIsRejectedWithoutRequest() = runBlocking {
         serverPreferences.saveConnection("127.0.0.1", server.port.toString())
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"message":"ok"}"""))
-        val viewModel = NetworkViewModel(baseUrlProvider, serverPreferences, serverRepository, periodicSyncCoordinator)
+        val viewModel = NetworkViewModel(baseUrlProvider, serverPreferences, serverRepository, periodicSyncCoordinator, AuthRepository(InMemoryTokenStorage(), baseUrlProvider, ApiServiceFactory(baseUrlProvider, OkHttpClient(), OkHttpClient(), OkHttpClient())))
         withTimeout(5_000) { viewModel.uiState.first { it.connectionStatus == ConnectionStatus.SUCCESS } }
 
         viewModel.onPortChange("70000")

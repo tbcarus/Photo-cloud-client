@@ -40,6 +40,11 @@ open class FolderBackupScheduler @Inject constructor(
         workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request(fullScan = true))
     }
 
+    /** Вход может обогнать завершение остановленного Worker: KEEP потерял бы запуск новой сессии. */
+    open fun resume() {
+        workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request(fullScan = true))
+    }
+
     /**
      * Продолжение прогона, остановленного бюджетом: начнётся после успешного завершения идущей разовой работы,
      * дочитывает начатый обход и очередь, нового обхода не начинает. Подтверждается записью в базу WorkManager.

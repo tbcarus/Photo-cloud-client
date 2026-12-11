@@ -13,11 +13,11 @@ import ru.tbcarus.photo_cloud_client.utils.Routes
 class BottomNavItemsTest {
 
     @Test
-    fun libraryReplacesProfileAndPanelKeepsFiveItems() {
+    fun threeTabsKeepLibraryAndActivityRoutes() {
         assertEquals(
-            listOf(Routes.Network, Routes.Login, Routes.Settings, Routes.Library, Routes.Files),
+            listOf(Routes.Library, Routes.Files, Routes.Settings),
             bottomNavItems.map { it.route }
         )
-        assertEquals(listOf("Network", "Login", "Settings", "Library", "Files"), bottomNavItems.map { it.label })
+        assertEquals(listOf("Файлы", "Активность", "Настройки"), bottomNavItems.map { it.label })
     }
 }

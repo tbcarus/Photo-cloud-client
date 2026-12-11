@@ -9,6 +9,7 @@ import ru.tbcarus.photo_cloud_client.ui.screens.FilesScreen
 import ru.tbcarus.photo_cloud_client.ui.screens.NetworkScreen
 import ru.tbcarus.photo_cloud_client.ui.screens.ProfileScreen
 import ru.tbcarus.photo_cloud_client.ui.screens.SettingsScreen
+import ru.tbcarus.photo_cloud_client.ui.screens.auth.AuthViewModel
 import ru.tbcarus.photo_cloud_client.ui.screens.auth.AuthScreen
 import ru.tbcarus.photo_cloud_client.ui.screens.files.FilesViewModel
 import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryScreen
@@ -23,18 +24,23 @@ fun NavigationGraph(
     navController: NavHostController,
     networkViewModel: NetworkViewModel,
     libraryViewModel: LibraryViewModel,
-    notificationsViewModel: NotificationsViewModel
+    notificationsViewModel: NotificationsViewModel,
+    authViewModel: AuthViewModel,
+    startDestination: String
 ) {
-    NavHost(navController, startDestination = Routes.Network) {
+    NavHost(navController, startDestination = startDestination) {
         composable(Routes.Network) { NetworkScreen(viewModel = networkViewModel) }
-        composable(Routes.Login) { AuthScreen() }
-        composable(Routes.Settings) { SettingsScreen() }
+        composable(Routes.Login) { AuthScreen(viewModel = authViewModel) }
+        composable(Routes.Settings) { SettingsScreen(
+            onOpenNetwork = { navController.navigate(Routes.Network) },
+            onOpenAccount = { navController.navigate(Routes.Login) }
+        ) }
         composable(Routes.Profile) { ProfileScreen() }
         composable(Routes.Library) {
             LibraryScreen(
                 viewModel = libraryViewModel,
-                onOpenNetwork = { navController.navigateToTab(Routes.Network) },
-                onOpenLogin = { navController.navigateToTab(Routes.Login) }
+                onOpenNetwork = { navController.navigate(Routes.Network) },
+                onOpenLogin = { navController.navigate(Routes.Login) }
             )
         }
         composable(Routes.Files) {
@@ -44,7 +50,7 @@ fun NavigationGraph(
         composable(Routes.Notifications) {
             NotificationsScreen(
                 viewModel = notificationsViewModel,
-                onOpenLogin = { navController.navigateToTab(Routes.Login) }
+                onOpenLogin = { navController.navigate(Routes.Login) }
             )
         }
     }

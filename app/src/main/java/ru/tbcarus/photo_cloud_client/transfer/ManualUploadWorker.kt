@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.transfer
 
+import ru.tbcarus.photo_cloud_client.transfer.TransferControl
+
 import android.content.Context
 import android.util.Log
 import androidx.hilt.work.HiltWorker
@@ -18,7 +20,15 @@ class ManualUploadWorker @AssistedInject constructor(
     private val queue: ManualUploadQueue,
     private val clock: SyncClock
 ) : CoroutineWorker(context, params) {
+    @javax.inject.Inject @JvmField var transferControl: TransferControl = TransferControl()
+
     override suspend fun doWork(): Result = try {
+        transferControl.run { doWorkActive() }
+    } catch (_: TransferControl.Stopped) {
+        Result.success()
+    }
+
+    private suspend fun doWorkActive(): Result = try {
         if (queue.run(WorkBudget(clock))) Result.retry() else Result.success()
     } catch (e: CancellationException) {
         throw e

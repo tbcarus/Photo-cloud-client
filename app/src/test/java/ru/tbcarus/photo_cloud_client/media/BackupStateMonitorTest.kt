@@ -75,6 +75,7 @@ class BackupStateMonitorTest {
     private val serverPreferences = mock(ServerPreferences::class.java).also {
         `when`(it.getIp()).thenReturn(ip)
         `when`(it.getPort()).thenReturn(flowOf("8080"))
+        `when`(it.connection()).thenReturn(kotlinx.coroutines.flow.combine(ip, flowOf("8080")) { a, b -> a to b })
     }
     private val storeFile = newSyncStatusFile()
     private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())

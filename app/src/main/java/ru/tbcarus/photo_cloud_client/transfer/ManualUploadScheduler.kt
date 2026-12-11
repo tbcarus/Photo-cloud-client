@@ -34,6 +34,10 @@ class ManualUploadScheduler @Inject constructor(
             request())
     }
 
+    fun resume() {
+        manager.enqueueUniqueWork("manual_library_upload", ExistingWorkPolicy.APPEND_OR_REPLACE, request())
+    }
+
     fun start() {
         periodic()
         scope.launch {

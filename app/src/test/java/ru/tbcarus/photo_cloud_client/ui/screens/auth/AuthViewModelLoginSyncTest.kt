@@ -64,7 +64,7 @@ class AuthViewModelLoginSyncTest {
         assertEquals(Tokens("access", "refresh"), storage.getTokens())
         val order = inOrder(coordinator)
         order.verify(coordinator).reconcile()
-        order.verify(coordinator).requestUpload()
+        order.verify(coordinator).signalUpload()
     }
 
     @Test
@@ -77,7 +77,7 @@ class AuthViewModelLoginSyncTest {
 
         // reconcile() вызывается после публикации SUCCESS в той же корутине.
         verify(coordinator, timeout(5_000)).reconcile()
-        verify(coordinator, never()).requestUpload()
+        verify(coordinator, never()).signalUpload()
     }
 
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)

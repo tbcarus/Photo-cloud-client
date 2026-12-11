@@ -44,6 +44,8 @@ import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
 @TypeConverters(AppDatabase.Converters::class)
 abstract class AppDatabase : RoomDatabase() {
 
+    abstract fun serverAddressDao(): ServerAddressDao
+
     abstract fun mediaFileDao(): MediaFileDao
     abstract fun uploadSessionDao(): UploadSessionDao
     abstract fun manualUploadDao(): ManualUploadDao

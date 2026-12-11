@@ -81,6 +81,7 @@ class TransferManager internal constructor(
         internal const val CORRUPTED = "Скачанные данные не совпадают с файлом на сервере"
     }
 
+    @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
     private val _state = MutableStateFlow<TransferState>(TransferState.Idle)
@@ -178,7 +179,7 @@ class TransferManager internal constructor(
         _state.value = TransferState.Running(id, kind, 0, 0, null, 0, null)
         job = scope.launch {
             val finished = try {
-                block(id, current)
+                transferControl.run { block(id, current) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -40,6 +40,7 @@ class ManualUploadQueue @Inject constructor(
     private val resumable: ResumableUpload,
     private val scheduler: ManualUploadScheduler
 ) {
+    @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val mutex = Mutex()
     private val enqueueMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -57,7 +58,7 @@ class ManualUploadQueue @Inject constructor(
 
     /** Разрешения закрепляются до записи заданий; каждый файл затем живёт независимо от экрана. */
     suspend fun enqueue(destination: UploadDestination, uris: List<Uri>) = withContext(Dispatchers.IO) {
-        enqueueMutex.withLock { persist(destination, uris) }
+        transferControl.run { enqueueMutex.withLock { persist(destination, uris) } }
     }
 
     private suspend fun persist(destination: UploadDestination, uris: List<Uri>) {

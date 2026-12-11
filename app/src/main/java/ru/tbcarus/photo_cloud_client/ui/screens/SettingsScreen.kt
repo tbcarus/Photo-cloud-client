@@ -52,7 +52,9 @@ import ru.tbcarus.photo_cloud_client.ui.screens.settings.SettingsViewModel
  * и при каждом возврате в приложение. Запросы — только по нажатию; отзыв — только в настройках Android.
  */
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsScreen(
+    onOpenNetwork: () -> Unit,
+    onOpenAccount: () -> Unit,viewModel: SettingsViewModel = hiltViewModel()) {
     val context = LocalContext.current
     var photoAccess by remember { mutableStateOf(context.mediaAccess()) }
     var videoAccess by remember { mutableStateOf(context.videoAccess()) }
@@ -107,6 +109,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     OnResumeEffect { refresh() }
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Button(onClick = onOpenNetwork, modifier = Modifier.fillMaxWidth()) { Text("Сервер") }
+        Button(onClick = onOpenAccount, modifier = Modifier.fillMaxWidth()) { Text("Аккаунт") }
+        Spacer(Modifier.height(24.dp))
         PhotoAccessSection(
             access = photoAccess,
             blocked = photoRequest.blocked,

@@ -50,8 +50,8 @@ fun NetworkScreen(viewModel: NetworkViewModel = hiltViewModel()) {
                 onValueChange = viewModel::onPortChange,
                 label = { Text("Port") }
             )
-            Button(onClick = viewModel::testConnection) {
-                Text("Test")
+            Button(onClick = viewModel::testConnection, enabled = !uiState.isLoading) {
+                Text("Проверить и сохранить")
             }
         }
 

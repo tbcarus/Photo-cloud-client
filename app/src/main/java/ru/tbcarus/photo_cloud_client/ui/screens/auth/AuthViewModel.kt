@@ -21,7 +21,7 @@ class AuthViewModel @Inject constructor(
     private val periodicSyncCoordinator: PeriodicSyncCoordinator
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(AuthUiState())
+    private val _uiState = MutableStateFlow(AuthUiState(isLoggedIn = repo.getTokens() != null))
     val uiState: StateFlow<AuthUiState> = _uiState
 
     init {
@@ -117,7 +117,7 @@ class AuthViewModel @Inject constructor(
                     // Токены появились — включаем periodic Загрузчика (от текущего состояния)
                     // и разово запускаем его для очереди, накопленной Поставщиком без входа.
                     periodicSyncCoordinator.reconcile()
-                    periodicSyncCoordinator.requestUpload()
+                    periodicSyncCoordinator.signalUpload()
                     updateStatus(ConnectionStatus.SUCCESS, "Login successful")
                 }
                 .onFailure { updateStatus(ConnectionStatus.ERROR, it.localizedMessage ?: "Ошибка входа") }
@@ -149,7 +149,6 @@ class AuthViewModel @Inject constructor(
     }
 
     fun logout() {
-        if (notReady()) return
         updateStatus(ConnectionStatus.LOADING)
         viewModelScope.launch {
             repo.logout()

@@ -32,6 +32,7 @@ class TokenAuthenticator @Inject constructor(
         const val REFRESH_TOKEN_REVOKED = "REFRESH_TOKEN_REVOKED"
     }
 
+    internal var urlOverride: String? = null
     private val lock = Any()
 
     private fun refreshService(baseUrl: String, network: Network?): AuthService = Retrofit.Builder()
@@ -50,7 +51,7 @@ class TokenAuthenticator @Inject constructor(
         if (responseCount(response) >= 2) return null
 
         synchronized(lock) {
-            val baseUrl = baseUrlProvider.baseUrl
+            val baseUrl = urlOverride ?: baseUrlProvider.baseUrl
             if (baseUrl.isBlank()) {
                 Log.w("TokenAuthenticator", "Base URL is not configured; skipping token refresh")
                 return null

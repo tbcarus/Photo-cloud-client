@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.media
 
+import ru.tbcarus.photo_cloud_client.transfer.TransferControl
+
 import android.content.Context
 import android.util.Log
 import androidx.hilt.work.HiltWorker
@@ -55,7 +57,15 @@ class UploadWorker @AssistedInject constructor(
     /** Server подтвердил отправленный файл в этом прогоне — для сохраняемого итога (A7.1), в том числе при ошибке. */
     private var filesUploaded = false
 
-    override suspend fun doWork(): Result {
+    @javax.inject.Inject @JvmField var transferControl: TransferControl = TransferControl()
+
+    override suspend fun doWork(): Result = try {
+        transferControl.run { doWorkActive() }
+    } catch (_: TransferControl.Stopped) {
+        Result.success()
+    }
+
+    private suspend fun doWorkActive(): Result {
         // Бюджет отсчитывается от начала прогона: ping, pre-check и upload расходуют его вместе.
         val budget = WorkBudget(clock)
         val result = try {

@@ -1,5 +1,6 @@
 package ru.tbcarus.photo_cloud_client.backup
 
+import ru.tbcarus.photo_cloud_client.transfer.TransferControl
 import android.net.Uri
 import androidx.work.await
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,7 @@ class BackupSourceRepository @Inject constructor(
     }
 
     // Одна регистрация одновременно: двойное нажатие не отправит два запроса одного источника.
+    @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val mutex = Mutex()
     @Inject lateinit var sessions: UploadSessionDao
 
@@ -70,7 +72,10 @@ class BackupSourceRepository @Inject constructor(
      * Сохраняет разрешение и запись источника до первого запроса: потерянный ответ повторяется с тем же UUID.
      * Имя не исправляется: недопустимое имя возвращается как ошибка до создания записи.
      */
-    suspend fun connect(treeUri: Uri, localName: String, serverName: String): SourceActionResult {
+    suspend fun connect(treeUri: Uri, localName: String, serverName: String): SourceActionResult =
+        transferControl.run { connectActive(treeUri, localName, serverName) }
+
+    private suspend fun connectActive(treeUri: Uri, localName: String, serverName: String): SourceActionResult {
         val account = accounts.current() ?: return SourceActionResult.NotConnected(NO_ACCOUNT)
         libraryNameProblem(serverName)?.let { return SourceActionResult.NotConnected(it) }
         val id = withContext(Dispatchers.IO) {

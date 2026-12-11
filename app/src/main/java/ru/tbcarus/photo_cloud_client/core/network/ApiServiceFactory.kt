@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.core.network
 
+import ru.tbcarus.photo_cloud_client.core.storage.TokenStorage
+import ru.tbcarus.photo_cloud_client.transfer.TransferControl
 import android.net.Network
 import okhttp3.OkHttpClient
 import okhttp3.Dispatcher
@@ -29,6 +31,17 @@ class ApiServiceFactory @Inject constructor(
     @Named("auth") private val authClient: OkHttpClient,
     @Named("register") private val registerClient: OkHttpClient
 ) {
+    @Inject @JvmField var transferControl: TransferControl = TransferControl()
+
+    // Проверяется и на повторе OkHttp после 401: старый прогон не отправит тело после logout/login.
+    private fun guarded(client: OkHttpClient): OkHttpClient {
+        val generation = transferControl.snapshot()
+        return client.newBuilder().addNetworkInterceptor { chain ->
+            transferControl.check(generation)
+            chain.proceed(chain.request())
+        }.build()
+    }
+
     private var boundClientKey: Pair<String, Network>? = null
     private var boundClient: OkHttpClient? = null
     private val automaticClients = Collections.newSetFromMap(WeakHashMap<OkHttpClient, Boolean>())
@@ -69,6 +82,17 @@ class ApiServiceFactory @Inject constructor(
         return build(baseUrl, authClient).create(TestService::class.java)
     }
 
+    private fun sessionClient(baseUrl: String, storage: TokenStorage): OkHttpClient {
+        val authenticator = TokenAuthenticator(storage, baseUrlProvider, plainClient).apply { urlOverride = baseUrl }
+        return plainClient.newBuilder().addInterceptor(AuthInterceptor(storage)).authenticator(authenticator).build()
+    }
+
+    fun candidateAuthService(baseUrl: String, storage: TokenStorage): TestService =
+        build(baseUrl, sessionClient(baseUrl, storage)).create(TestService::class.java)
+
+    fun logoutService(baseUrl: String, storage: TokenStorage): AuthService =
+        build(baseUrl, sessionClient(baseUrl, storage)).create(AuthService::class.java)
+
     fun plainTestService(baseUrl: String): TestService {
         require(baseUrl.isNotBlank()) { "Server URL is not configured" }
         return build(baseUrl, plainClient).create(TestService::class.java)
@@ -85,21 +109,21 @@ class ApiServiceFactory @Inject constructor(
     fun authFileService(): FileService {
         val baseUrl = baseUrlProvider.baseUrl
         check(baseUrl.isNotBlank()) { "Server URL is not configured" }
-        return build(baseUrl, authClient).create(FileService::class.java)
+        return build(baseUrl, guarded(authClient)).create(FileService::class.java)
     }
 
     fun authFileService(network: Network): FileService {
         val baseUrl = baseUrlProvider.baseUrl
         check(baseUrl.isNotBlank()) { "Server URL is not configured" }
-        return build(baseUrl, networkClient(baseUrl, network)).create(FileService::class.java)
+        return build(baseUrl, guarded(networkClient(baseUrl, network))).create(FileService::class.java)
     }
 
     fun authUploadSessionService(baseUrl: String, network: Network): UploadSessionService {
-        return build(baseUrl, networkClient(baseUrl, network)).create(UploadSessionService::class.java)
+        return build(baseUrl, guarded(networkClient(baseUrl, network))).create(UploadSessionService::class.java)
     }
 
     fun authUploadSessionService(baseUrl: String): UploadSessionService =
-        build(baseUrl, authClient).create(UploadSessionService::class.java)
+        build(baseUrl, guarded(authClient)).create(UploadSessionService::class.java)
 
     @Synchronized
     private fun networkClient(baseUrl: String, network: Network): OkHttpClient {
@@ -128,13 +152,13 @@ class ApiServiceFactory @Inject constructor(
     fun authFolderService(): FolderService {
         val baseUrl = baseUrlProvider.baseUrl
         check(baseUrl.isNotBlank()) { "Server URL is not configured" }
-        return build(baseUrl, authClient).create(FolderService::class.java)
+        return build(baseUrl, guarded(authClient)).create(FolderService::class.java)
     }
 
     fun authFolderService(network: Network): FolderService {
         val baseUrl = baseUrlProvider.baseUrl
         check(baseUrl.isNotBlank()) { "Server URL is not configured" }
-        return build(baseUrl, networkClient(baseUrl, network)).create(FolderService::class.java)
+        return build(baseUrl, guarded(networkClient(baseUrl, network))).create(FolderService::class.java)
     }
 
     fun authShareService(): ShareService {

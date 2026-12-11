@@ -62,8 +62,11 @@ import org.json.JSONObject
 class ResumableUploadTest {
     private lateinit var db: AppDatabase
     private lateinit var server: MockWebServer
+    private lateinit var api: ApiServiceFactory
+    private lateinit var accounts: BackupAccountProvider
+    private var onPatch: () -> Unit = {}
     private lateinit var uploader: ResumableUpload
-    private val account = BackupAccount("http://localhost/", "user-1")
+    private var account = BackupAccount("http://localhost/", "user-1")
     private val checksum = "a".repeat(64)
     private val sessionId = UUID.randomUUID().toString()
     private val offset = AtomicLong()
@@ -109,13 +112,13 @@ class ResumableUploadTest {
             }.build())
             .addConverterFactory(GsonConverterFactory.create())
             .build().create(UploadSessionService::class.java)
-        val api = mock(ApiServiceFactory::class.java)
+        api = mock(ApiServiceFactory::class.java)
         val network = mock(Network::class.java)
         `when`(api.authUploadSessionService(account.serverUrl, network)).thenReturn(service)
         `when`(api.authUploadSessionService(account.serverUrl)).thenReturn(service)
         wifi = mock(WifiUploadNetwork::class.java)
         `when`(wifi.current()).thenReturn(network)
-        val accounts = mock(BackupAccountProvider::class.java)
+        accounts = mock(BackupAccountProvider::class.java)
         runBlocking { `when`(accounts.current()).thenReturn(account) }
         val source = object : CameraUploadSource(context, mock(MediaStreamOpener::class.java)) {
             override fun originalMode() = false
@@ -181,6 +184,35 @@ class ResumableUploadTest {
         assertTrue(uploader.camera(file, 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
         assertTrue(creates.get() >= 2)
         assertEquals(stored.clientRequestId, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single().clientRequestId)
+    }
+
+    @Test fun manualAddressChangeRestoresOffsetWithoutNewSession() = runBlocking {
+        val uri = Uri.parse("content://manual/file")
+        val docs = object : LocalDocuments(ApplicationProvider.getApplicationContext()) {
+            override fun hasPersistedRead(uri: Uri) = true
+            override fun describe(uri: Uri) = LocalFile(uri, "manual.bin", bytes.size.toLong(), "application/octet-stream")
+            override fun lastModified(uri: Uri): Long? = 2
+            override fun openAt(uri: Uri, offset: Long): InputStream {
+                openedOffsets += offset
+                return ByteArrayInputStream(bytes, offset.toInt(), bytes.size - offset.toInt())
+            }
+        }
+        uploader.manualSource = ManualUploadSource(docs)
+        val requestId = UUID.randomUUID().toString()
+        val job = ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
+            uri.toString(), "manual.bin", bytes.size.toLong(), "application/octet-stream", 2, 7, false,
+            checksum, requestId, status = ManualUploadJob.RUNNING)
+        db.manualUploadDao().insert(listOf(job))
+        advanceClockAfterPatch = true
+        assertEquals(ResumableResult.Progress, uploader.manual(job, WorkBudget(SyncClock { clockMs.get() }, 1), { false },
+            { db.manualUploadDao().setOffset(job.id, it) }))
+        moveAddress()
+        val moved = db.manualUploadDao().get(job.id)!!
+        assertEquals(requestId, moved.sessionRequestId)
+        assertEquals(SyncConfig.RESUMABLE_CHUNK_BYTES, moved.confirmedOffset)
+        assertTrue(uploader.manual(moved, WorkBudget.UNLIMITED, { false }, {}) is ResumableResult.Complete)
+        assertEquals(listOf(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt(), 3), patches)
+        assertEquals(listOf(requestId), createIds)
     }
 
     @Test fun manualLostCreatePatchAndCompleteReuseSameSession() = runBlocking {
@@ -469,6 +501,49 @@ class ResumableUploadTest {
         assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
     }
 
+    @Test fun safAddressChangeResumesSameSessionAtServerOffset() = runBlocking {
+        val file = safFile()
+        advanceClockAfterPatch = true
+        assertEquals(ResumableResult.Progress, uploader.saf(file, "source-uuid", safUri(file), 7,
+            WorkBudget(SyncClock { clockMs.get() }, 1)) { false })
+        val record = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        moveAddress()
+        assertEquals(record.copy(serverUrl = account.serverUrl), db.uploadSessionDao().get(record.clientRequestId))
+        assertTrue(uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(1, creates.get())
+        assertEquals(listOf(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt(), 3), patches)
+        assertEquals(101L, db.backupTreeDao().file(file.id)!!.serverFileId)
+    }
+
+    @Test fun sessionStopDuringSafChunkKeepsSessionAndLoginRecoversUnacknowledgedOffset() = runBlocking {
+        val file = safFile()
+        val control = ru.tbcarus.photo_cloud_client.transfer.TransferControl()
+        onPatch = { control.stop() }
+        val job = launch(Dispatchers.IO) {
+            control.run { uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { false } }
+        }
+        withTimeout(10000) { job.join() }
+        assertTrue(job.isCancelled)
+        assertEquals(listOf(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt()), patches)
+        assertEquals(1, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).size)
+        control.resume()
+        onPatch = {}
+        assertTrue(control.run { uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { false } } is ResumableResult.Complete)
+        assertEquals(listOf(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt(), 3), patches)
+        assertEquals(1, creates.get())
+    }
+
+    private suspend fun moveAddress() {
+        val previous = account
+        account = account.copy(serverUrl = "http://changed-address/")
+        db.serverAddressDao().rebind(previous.serverUrl, account.serverUrl, account.accountId)
+        `when`(accounts.current()).thenReturn(account)
+        val network = wifi.current()!!
+        val service = api.authUploadSessionService(previous.serverUrl, network)
+        `when`(api.authUploadSessionService(account.serverUrl, network)).thenReturn(service)
+        `when`(api.authUploadSessionService(account.serverUrl)).thenReturn(service)
+    }
+
     private suspend fun safFile(): BackupFile {
         val context = ApplicationProvider.getApplicationContext<Application>()
         safTree = FakeTree(context, "Docs")
@@ -530,6 +605,7 @@ class ResumableUploadTest {
                 val length = request.body.size.toInt()
                 patches.add(length)
                 offset.addAndGet(length.toLong())
+                onPatch()
                 if (advanceClockAfterPatch) clockMs.set(1)
                 if (losePatch) {
                     losePatch = false

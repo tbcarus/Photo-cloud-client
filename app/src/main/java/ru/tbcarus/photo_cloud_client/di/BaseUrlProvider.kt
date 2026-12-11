@@ -28,7 +28,8 @@ class BaseUrlProvider @Inject constructor(
      * адрес очищается, чтобы не обратиться к прежнему серверу. DataStore читается асинхронно, без блокировки потока.
      */
     suspend fun reload(): String {
-        val url = buildBaseUrl(serverPreferences.getIp().first(), serverPreferences.getPort().first()).orEmpty()
+        val (ip, port) = serverPreferences.connection().first()
+        val url = buildBaseUrl(ip, port).orEmpty()
         baseUrl = url
         return url
     }

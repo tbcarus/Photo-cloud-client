@@ -63,6 +63,7 @@ class CameraFolderRunTest {
     private lateinit var server: MockWebServer
     private lateinit var preferences: ServerPreferences
     private val syncStatusStore = testSyncStatusStore()
+    private val transferControl = ru.tbcarus.photo_cloud_client.transfer.TransferControl()
     private val dao get() = db.mediaFileDao()
 
     // Поведение тестового Server.
@@ -234,10 +235,26 @@ class CameraFolderRunTest {
         assertFalse(FailureReason.HTTP_400.isRetryable)
     }
 
+    @Test fun sessionStopDuringCameraUploadDoesNotSendNextFileOrFailQueue() = runBlocking {
+        (1L..3L).forEach { pendingUpload(it) }
+        onUpload = { transferControl.stop() }
+        assertEquals(ListenableWorker.Result.success(), runUploader())
+        assertEquals(1, uploads.size)
+        (1L..3L).forEach { assertFalse(dao.single(it).status == MediaFileStatus.FAILED) }
+        // Новый Worker в закрытой сессии даже не начинает HTTP.
+        val requests = paths.size
+        assertEquals(ListenableWorker.Result.success(), runUploader())
+        assertEquals(requests, paths.size)
+        transferControl.resume()
+        onUpload = { }
+        runUploader()
+        (1L..3L).forEach { assertEquals(MediaFileStatus.SYNCED, dao.single(it).status) }
+    }
+
     private suspend fun runUploader(): ListenableWorker.Result {
         val baseUrlProvider = BaseUrlProvider(preferences)
         val client = OkHttpClient()
-        val api = ApiServiceFactory(baseUrlProvider, client, client, client)
+        val api = ApiServiceFactory(baseUrlProvider, client, client, client).apply { transferControl = this@CameraFolderRunTest.transferControl }
         val factory = object : WorkerFactory() {
             override fun createWorker(
                 appContext: Context,
@@ -256,7 +273,7 @@ class CameraFolderRunTest {
                 mock(PeriodicSyncCoordinator::class.java),
                 SyncScheduler(appContext),
                 SyncClock.SYSTEM, idleCameraCheck(appContext, db)
-            )
+            ).apply { transferControl = this@CameraFolderRunTest.transferControl }
         }
         return TestListenableWorkerBuilder<UploadWorker>(context).setWorkerFactory(factory).build().doWork()
     }

@@ -1,5 +1,9 @@
 package ru.tbcarus.photo_cloud_client.ui.screens.network
 
+import kotlinx.coroutines.CancellationException
+import ru.tbcarus.photo_cloud_client.backup.FolderBackupScheduler
+import ru.tbcarus.photo_cloud_client.transfer.ManualUploadScheduler
+import ru.tbcarus.photo_cloud_client.auth.AuthRepository
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,18 +26,22 @@ class NetworkViewModel @Inject constructor(
     private val baseUrlProvider: BaseUrlProvider,
     private val serverPreferences: ServerPreferences,
     private val serverRepository: ServerRepository,
-    private val periodicSyncCoordinator: PeriodicSyncCoordinator
+    private val periodicSyncCoordinator: PeriodicSyncCoordinator,
+    private val authRepository: AuthRepository
 ) : ViewModel() {
+
+    @Inject lateinit var manualScheduler: ManualUploadScheduler
+    @Inject lateinit var folderScheduler: FolderBackupScheduler
 
     private val _uiState = MutableStateFlow(NetworkUiState())
     val uiState: StateFlow<NetworkUiState> = _uiState
 
     init {
         viewModelScope.launch {
-            val ip = serverPreferences.getIp().first()
-            val port = serverPreferences.getPort().first()
+            val (ip, port) = serverPreferences.connection().first()
             // Адрес в памяти восстанавливается тем же правилом, что и в UploadWorker.
             baseUrlProvider.reload()
+            _uiState.update { it.copy(initialized = true, configured = baseUrlProvider.isReady) }
             if (!ip.isNullOrEmpty() && !port.isNullOrEmpty()) {
                 _uiState.update { it.copy(ip = ip, port = port) }
                 testConnection()
@@ -48,6 +56,7 @@ class NetworkViewModel @Inject constructor(
     fun clearMessage() = _uiState.update { it.copy(message = null) }
 
     fun testConnection() {
+        if (uiState.value.isLoading) return
         val ip = uiState.value.ip.trim()
         val port = uiState.value.port.trim()
 
@@ -63,13 +72,36 @@ class NetworkViewModel @Inject constructor(
         _uiState.update { it.copy(isLoading = true, message = null) }
 
         viewModelScope.launch {
-            val result = serverRepository.testConnection(baseUrl)
+            val addressChanged = baseUrlProvider.baseUrl != baseUrl
+            val oldUrl = baseUrlProvider.baseUrl
+            val pause = if (addressChanged) authRepository.transferControl.pause() else null
+            val result = try {
+                pause?.await()
+                val message = serverRepository.testConnection(baseUrl).getOrThrow()
+                if (addressChanged) {
+                    val account = authRepository.verifyAddress(baseUrl)
+                    if (account != null && oldUrl.isNotBlank()) serverPreferences.rebindConnection(ip, port, oldUrl, account)
+                    else serverPreferences.saveConnection(ip, port)
+                }
+                baseUrlProvider.baseUrl = baseUrl
+                Result.success(message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                if (pause != null) {
+                    authRepository.transferControl.resume(pause)
+                    if (::manualScheduler.isInitialized) manualScheduler.resume()
+                    if (::folderScheduler.isInitialized) folderScheduler.continueRun()
+                    periodicSyncCoordinator.signalUpload()
+                }
+            }
             result.fold(
                 onSuccess = { message ->
-                    serverPreferences.saveConnection(ip, port)
-                    baseUrlProvider.baseUrl = baseUrl
+                    if (addressChanged) periodicSyncCoordinator.reconcile()
                     _uiState.update {
-                        it.copy(isLoading = false, connectionStatus = ConnectionStatus.SUCCESS, message = message)
+                        it.copy(configured = true, isLoading = false, connectionStatus = ConnectionStatus.SUCCESS, message = message)
                     }
                 },
                 onFailure = { error ->

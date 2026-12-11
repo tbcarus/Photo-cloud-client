@@ -14,6 +14,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.material3.TextButton
+import ru.tbcarus.photo_cloud_client.ui.screens.auth.AuthViewModel
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,6 +47,36 @@ fun MainScreen(
     networkViewModel: NetworkViewModel,
     libraryViewModel: LibraryViewModel,
     notificationsViewModel: NotificationsViewModel
+) {
+    val authViewModel: AuthViewModel = hiltViewModel()
+    val network by networkViewModel.uiState.collectAsState()
+    val auth by authViewModel.uiState.collectAsState()
+    val start = startupDestination(network.initialized, network.configured, auth.isLoggedIn)
+    if (start == null) {
+        Text("Загрузка настроек…")
+        return
+    }
+    // Вход и выход создают новый стек: Back не возвращает в прежнюю сессию.
+    key(start) {
+        MainContent(networkViewModel, libraryViewModel, notificationsViewModel, authViewModel, start)
+    }
+}
+
+internal fun startupDestination(initialized: Boolean, configured: Boolean, loggedIn: Boolean): String? = when {
+    !initialized -> null
+    !configured -> Routes.Network
+    !loggedIn -> Routes.Login
+    else -> Routes.Library
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainContent(
+    networkViewModel: NetworkViewModel,
+    libraryViewModel: LibraryViewModel,
+    notificationsViewModel: NotificationsViewModel,
+    authViewModel: AuthViewModel,
+    startDestination: String
 ) {
     val navController = rememberNavController()
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
@@ -85,39 +119,51 @@ fun MainScreen(
     }
 
     Box {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Photo Cloud") },
-                actions = {
-                    // Только при входе в аккаунт и не на экране входа.
-                    if (notifications.hasSession && currentRoute != Routes.Login) {
-                        NotificationBell(notifications.unreadCount) {
-                            navController.navigate(Routes.Notifications) { launchSingleTop = true }
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Photo Cloud") },
+                    navigationIcon = {
+                        if (currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) &&
+                            currentRoute != startDestination) {
+                            TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFFFF8A00), // Orange
-                    titleContentColor = Color.White
+                    },
+                    actions = {
+                        if (startDestination == Routes.Login && currentRoute == Routes.Login) {
+                            TextButton(onClick = { navController.navigate(Routes.Network) }) { Text("Сервер") }
+                        }
+                        // Только при входе в аккаунт и не на экране входа.
+                        if (notifications.hasSession && currentRoute != Routes.Login) {
+                            NotificationBell(notifications.unreadCount) {
+                                navController.navigate(Routes.Notifications) { launchSingleTop = true }
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color(0xFFFF8A00), // Orange
+                        titleContentColor = Color.White
+                    )
                 )
-            )
-        },
-        bottomBar = {
-            BottomNavigationBar(items = bottomNavItems,
-                navController = navController)
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding  ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            NavigationGraph(
-                navController = navController,
-                networkViewModel = networkViewModel,
-                libraryViewModel = libraryViewModel,
-                notificationsViewModel = notificationsViewModel
-            )
+            },
+            bottomBar = {
+                if (startDestination == Routes.Library) {
+                    BottomNavigationBar(items = bottomNavItems, navController = navController)
+                }
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding  ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                NavigationGraph(
+                    navController = navController,
+                    networkViewModel = networkViewModel,
+                    libraryViewModel = libraryViewModel,
+                    notificationsViewModel = notificationsViewModel,
+                    authViewModel = authViewModel,
+                    startDestination = startDestination
+                )
+            }
         }
-    }
     // Полноэкранный просмотр поверх панелей приложения; Library под ним сохраняет папку, прокрутку и выделение.
     LibraryImageViewer(libraryViewModel)
     LibraryVideoPlayer(libraryViewModel)

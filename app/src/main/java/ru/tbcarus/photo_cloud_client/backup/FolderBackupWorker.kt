@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.backup
 
+import ru.tbcarus.photo_cloud_client.transfer.TransferControl
+
 import android.content.Context
 import android.util.Log
 import androidx.hilt.work.HiltWorker
@@ -36,7 +38,15 @@ class FolderBackupWorker @AssistedInject constructor(
         const val KEY_RESULT = "result"
     }
 
-    override suspend fun doWork(): Result {
+    @javax.inject.Inject @JvmField var transferControl: TransferControl = TransferControl()
+
+    override suspend fun doWork(): Result = try {
+        transferControl.run { doWorkActive() }
+    } catch (_: TransferControl.Stopped) {
+        Result.success()
+    }
+
+    private suspend fun doWorkActive(): Result {
         // Бюджет отсчитывается от начала прогона, проверка Server и обход тоже его расходуют.
         val budget = WorkBudget(clock)
         return try {

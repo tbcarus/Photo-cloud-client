@@ -38,6 +38,7 @@ fun BottomNavigationBar(
 
 fun NavHostController.navigateToTab(route: String) {
     navigate(route) {
+        popUpTo(graph.startDestinationId) { saveState = true }
         launchSingleTop = true
         restoreState = true
     }
