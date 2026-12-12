@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.ui.components
 
+import androidx.compose.material3.MaterialTheme
+import ru.tbcarus.photo_cloud_client.utils.Routes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -20,8 +22,8 @@ fun BottomNavigationBar(
     val currentRoute = currentBackStackEntry?.destination?.route
 
     NavigationBar(
-        containerColor = Color(0xFF008AFF),
-        contentColor = Color.White
+        containerColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.surface else Color(0xFF008AFF),
+        contentColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.onSurface else Color.White
     ) {
         items.forEach { item ->
             NavigationBarItem(

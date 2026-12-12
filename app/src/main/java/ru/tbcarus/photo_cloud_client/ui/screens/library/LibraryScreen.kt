@@ -125,7 +125,7 @@ private const val LOAD_MORE_THRESHOLD = 10
 private const val DISABLED_ALPHA = 0.38f
 private val THUMBNAIL_SIZE = 48.dp
 private val ICON_SIZE = 24.dp
-private val TILE_MIN_WIDTH = 120.dp
+private val TILE_MIN_WIDTH = 160.dp
 private val TILE_ICON_SIZE = 48.dp
 
 // Метки для UI-тестов: по ним проверяются вид, значки и миниатюры.
@@ -145,7 +145,23 @@ fun LibraryScreen(
     viewModel: LibraryViewModel,
     onOpenNetwork: () -> Unit,
     onOpenLogin: () -> Unit,
-    thumbnails: LibraryThumbnails = rememberLibraryThumbnails()
+    thumbnails: LibraryThumbnails = rememberLibraryThumbnails(),
+    backupState: ru.tbcarus.photo_cloud_client.media.BackupState? = null,
+    onOpenActivity: (() -> Unit)? = null
+) {
+    MaterialTheme(colorScheme = FilesColorScheme) {
+        LibraryContent(viewModel, onOpenNetwork, onOpenLogin, thumbnails, backupState, onOpenActivity)
+    }
+}
+
+@Composable
+private fun LibraryContent(
+    viewModel: LibraryViewModel,
+    onOpenNetwork: () -> Unit,
+    onOpenLogin: () -> Unit,
+    thumbnails: LibraryThumbnails,
+    backupState: ru.tbcarus.photo_cloud_client.media.BackupState?,
+    onOpenActivity: (() -> Unit)?
 ) {
     val state by viewModel.uiState.collectAsState()
     val transfer by viewModel.transferState.collectAsState()
@@ -215,6 +231,7 @@ fun LibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         LibraryHeader(
@@ -229,6 +246,9 @@ fun LibraryScreen(
             onUpload = ::startUpload,
             onCreateFolder = viewModel::startCreateFolder
         )
+        if (state.showSharedEntry && onOpenActivity != null) {
+            BackupSummary(backupState, onOpenActivity)
+        }
         state.deletion?.let { deletion ->
             DeleteDialog(
                 deletion = deletion,
@@ -367,13 +387,13 @@ private fun LibraryHeader(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text = "Библиотека",
-            style = MaterialTheme.typography.titleLarge,
+            text = "Файлы",
+            style = MaterialTheme.typography.headlineMedium,
             modifier = Modifier.weight(1f)
         )
         if (state.canCreateFolder) AddMenu(uploadEnabled = state.canUpload && !transferActive, onUpload, onCreateFolder)
         // Значок показывает вид, в который переключит кнопка. Во время выбора назначения вид не меняется.
-        IconButton(onClick = onToggleView, enabled = !state.picking) {
+        IconButton(onClick = onToggleView, enabled = !state.picking && !state.atSharedList && !state.inGranted) {
             if (gridView) {
                 Icon(Icons.AutoMirrored.Filled.ViewList, contentDescription = "Показать списком")
             } else {
@@ -395,7 +415,7 @@ private fun LibraryHeader(
             IconButton(onClick = onUp) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = if (state.atSharedList || state.inGranted) "В библиотеку" else "К родительской папке"
+                    contentDescription = if (state.atSharedList || state.inGranted) "К моим файлам" else "К родительской папке"
                 )
             }
         }
@@ -490,7 +510,6 @@ private fun LibraryList(
             item(key = SHARED_ENTRY_TAG) {
                 VirtualEntryRow(
                     title = SHARED_SECTION_NAME,
-                    subtitle = "Файлы и папки, которыми с вами поделились",
                     icon = Icons.Default.FolderShared,
                     tag = SHARED_ENTRY_TAG,
                     onClick = viewModel::openShared
@@ -500,13 +519,15 @@ private fun LibraryList(
             item(key = GRANTED_ENTRY_TAG) {
                 VirtualEntryRow(
                     title = GRANTED_SECTION_NAME,
-                    subtitle = "Доступы, которые вы выдали другим",
                     icon = Icons.Default.Share,
                     tag = GRANTED_ENTRY_TAG,
                     onClick = viewModel::openGranted
                 )
                 HorizontalDivider()
             }
+        }
+        if (state.isEmpty) {
+            item(key = "empty") { Text("Здесь пока нет файлов", modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(state.folders, key = { "folder-${it.id}" }) { folder ->
             val actions = folderActions(state, folder, viewModel, ::keepPosition)
@@ -629,28 +650,22 @@ private fun fileActions(
 
 /** Виртуальный элемент корня библиотеки: вход в «Доступно мне» или «Предоставлено мной». Это не папка Server. */
 @Composable
-private fun VirtualEntryRow(title: String, subtitle: String, icon: ImageVector, tag: String, onClick: () -> Unit) {
+private fun VirtualEntryRow(title: String, icon: ImageVector, tag: String, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer)
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
-            .testTag(tag)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag(TILE_TAG_PREFIX + title)
     ) {
-        Box(Modifier.width(THUMBNAIL_SIZE), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(ICON_SIZE))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(Modifier.width(48.dp))
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp).testTag(tag))
+        Spacer(Modifier.width(10.dp))
+        Text(text = title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
     }
 }
 
@@ -816,24 +831,15 @@ private fun LibraryGrid(
     ) {
         if (state.showSharedEntry) {
             item(key = SHARED_ENTRY_TAG) {
-                LibraryTile(name = SHARED_SECTION_NAME, actions = emptyList(), selected = null, onClick = viewModel::openShared, onLongClick = null) {
-                    Icon(
-                        Icons.Default.FolderShared,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(TILE_ICON_SIZE).testTag(SHARED_ENTRY_TAG)
-                    )
-                }
+                VirtualEntryRow(SHARED_SECTION_NAME, Icons.Default.FolderShared, SHARED_ENTRY_TAG, viewModel::openShared)
             }
             item(key = GRANTED_ENTRY_TAG) {
-                LibraryTile(name = GRANTED_SECTION_NAME, actions = emptyList(), selected = null, onClick = viewModel::openGranted, onLongClick = null) {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(TILE_ICON_SIZE).testTag(GRANTED_ENTRY_TAG)
-                    )
-                }
+                VirtualEntryRow(GRANTED_SECTION_NAME, Icons.Default.Share, GRANTED_ENTRY_TAG, viewModel::openGranted)
+            }
+        }
+        if (state.isEmpty) {
+            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                Text("Здесь пока нет файлов", modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         gridItems(state.folders, key = { "folder-${it.id}" }) { folder ->
@@ -893,7 +899,7 @@ private fun LibraryGrid(
 }
 
 /**
- * Плитка объекта: квадратная область превью (миниатюра вписывается без искажения) и имя до двух строк.
+ * Плитка объекта: область превью (миниатюра вписывается без искажения) и имя до двух строк.
  * [selected] — отметка в режиме выделения, null — объект не выделяется; выделенная плитка обведена и подсвечена.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -906,7 +912,7 @@ private fun LibraryTile(
     onLongClick: (() -> Unit)?,
     preview: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(16.dp)
     val border = if (selected == true) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
     } else {
@@ -930,8 +936,9 @@ private fun LibraryTile(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .padding(6.dp),
+                .aspectRatio(1.25f)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
             preview()
@@ -943,10 +950,10 @@ private fun LibraryTile(
                 )
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)) {
             Text(
                 text = name,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -976,6 +983,8 @@ private fun FolderRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .background(MaterialTheme.colorScheme.surface)
             .combinedClickable(enabled = blocked == null, onClick = onClick, onLongClick = onLongClick)
             .alpha(if (blocked == null) 1f else DISABLED_ALPHA)
             .padding(vertical = 4.dp)
@@ -1020,6 +1029,8 @@ private fun FileRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .background(MaterialTheme.colorScheme.surface)
             .combinedClickable(enabled = onClick != null || onLongClick != null, onClick = { onClick?.invoke() }, onLongClick = onLongClick)
             .alpha(if (dimmed) DISABLED_ALPHA else 1f)
             .padding(vertical = 4.dp)
@@ -1131,7 +1142,6 @@ private fun NameDialog(
         mutableStateOf(TextFieldValue(edit.name, TextRange(0, stem ?: edit.name.length)))
     }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(edit.id) { focus.requestFocus() }
     val (title, confirm) = when (edit.target) {
         NameTarget.NewFolder -> "Новая папка" to "Создать"
         is NameTarget.Folder -> "Переименовать папку" to "Сохранить"
@@ -1144,6 +1154,8 @@ private fun NameDialog(
         properties = DialogProperties(dismissOnBackPress = !edit.saving, dismissOnClickOutside = !edit.saving),
         title = { Text(title) },
         text = {
+            // Поле диалога создаётся в отдельной композиции: запрашиваем фокус после его подключения.
+            LaunchedEffect(edit.id) { focus.requestFocus() }
             OutlinedTextField(
                 value = field,
                 onValueChange = {

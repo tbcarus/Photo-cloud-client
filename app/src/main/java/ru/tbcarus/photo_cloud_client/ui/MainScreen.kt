@@ -1,8 +1,11 @@
 package ru.tbcarus.photo_cloud_client.ui
 
+import android.app.Activity
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -31,6 +34,7 @@ import ru.tbcarus.photo_cloud_client.ui.components.BottomNavigationBar
 import ru.tbcarus.photo_cloud_client.ui.components.NavigationGraph
 import ru.tbcarus.photo_cloud_client.ui.components.bottomNavItems
 import ru.tbcarus.photo_cloud_client.ui.components.navigateToTab
+import ru.tbcarus.photo_cloud_client.ui.screens.library.FilesColorScheme
 import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryExternalOpen
 import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryImageViewer
 import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryPdfViewer
@@ -91,6 +95,18 @@ private fun MainContent(
         onDispose { view.keepScreenOn = false }
     }
 
+    if (currentRoute == Routes.Library) {
+        DisposableEffect(view) {
+            val window = (view.context as? Activity)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            val previous = controller?.isAppearanceLightStatusBars
+            controller?.isAppearanceLightStatusBars = true
+            onDispose {
+                if (previous != null) controller.isAppearanceLightStatusBars = previous
+            }
+        }
+    }
+
     // Счётчик уведомлений опрашивается, только пока приложение на переднем плане.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -118,56 +134,58 @@ private fun MainContent(
         navController.navigateToTab(Routes.Library)
     }
 
-    Box {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text("Photo Cloud") },
-                    navigationIcon = {
-                        if (currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) &&
-                            currentRoute != startDestination) {
-                            TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
-                        }
-                    },
-                    actions = {
-                        if (startDestination == Routes.Login && currentRoute == Routes.Login) {
-                            TextButton(onClick = { navController.navigate(Routes.Network) }) { Text("Сервер") }
-                        }
-                        // Только при входе в аккаунт и не на экране входа.
-                        if (notifications.hasSession && currentRoute != Routes.Login) {
-                            NotificationBell(notifications.unreadCount) {
-                                navController.navigate(Routes.Notifications) { launchSingleTop = true }
+    MaterialTheme(colorScheme = if (currentRoute == Routes.Library) FilesColorScheme else MaterialTheme.colorScheme) {
+        Box {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("Photo Cloud") },
+                        navigationIcon = {
+                            if (currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) &&
+                                currentRoute != startDestination) {
+                                TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
                             }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color(0xFFFF8A00), // Orange
-                        titleContentColor = Color.White
+                        },
+                        actions = {
+                            if (startDestination == Routes.Login && currentRoute == Routes.Login) {
+                                TextButton(onClick = { navController.navigate(Routes.Network) }) { Text("Сервер") }
+                            }
+                            // Только при входе в аккаунт и не на экране входа.
+                            if (notifications.hasSession && currentRoute != Routes.Login) {
+                                NotificationBell(notifications.unreadCount) {
+                                    navController.navigate(Routes.Notifications) { launchSingleTop = true }
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.surface else Color(0xFFFF8A00),
+                            titleContentColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.onSurface else Color.White
+                        )
                     )
-                )
-            },
-            bottomBar = {
-                if (startDestination == Routes.Library) {
-                    BottomNavigationBar(items = bottomNavItems, navController = navController)
+                },
+                bottomBar = {
+                    if (startDestination == Routes.Library) {
+                        BottomNavigationBar(items = bottomNavItems, navController = navController)
+                    }
+                },
+                snackbarHost = { SnackbarHost(snackbarHostState) }
+            ) { innerPadding  ->
+                Box(modifier = Modifier.padding(innerPadding)) {
+                    NavigationGraph(
+                        navController = navController,
+                        networkViewModel = networkViewModel,
+                        libraryViewModel = libraryViewModel,
+                        notificationsViewModel = notificationsViewModel,
+                        authViewModel = authViewModel,
+                        startDestination = startDestination
+                    )
                 }
-            },
-            snackbarHost = { SnackbarHost(snackbarHostState) }
-        ) { innerPadding  ->
-            Box(modifier = Modifier.padding(innerPadding)) {
-                NavigationGraph(
-                    navController = navController,
-                    networkViewModel = networkViewModel,
-                    libraryViewModel = libraryViewModel,
-                    notificationsViewModel = notificationsViewModel,
-                    authViewModel = authViewModel,
-                    startDestination = startDestination
-                )
             }
+        // Полноэкранный просмотр поверх панелей приложения; Library под ним сохраняет папку, прокрутку и выделение.
+        LibraryImageViewer(libraryViewModel)
+        LibraryVideoPlayer(libraryViewModel)
+        LibraryPdfViewer(libraryViewModel)
+        LibraryExternalOpen(libraryViewModel)
         }
-    // Полноэкранный просмотр поверх панелей приложения; Library под ним сохраняет папку, прокрутку и выделение.
-    LibraryImageViewer(libraryViewModel)
-    LibraryVideoPlayer(libraryViewModel)
-    LibraryPdfViewer(libraryViewModel)
-    LibraryExternalOpen(libraryViewModel)
     }
 }

@@ -71,8 +71,8 @@ class LibraryViewModel @Inject constructor(
     val sharingState: StateFlow<SharingState> = sharing.state
 
     // Вид — состояние экрана, а не каталога: загрузка папки и смена контекста его не сбрасывают. Только в памяти процесса.
-    private val _gridView = MutableStateFlow(false)
-    /** true — плитка, false — список (по умолчанию). */
+    private val _gridView = MutableStateFlow(true)
+    /** true — плитка (по умолчанию), false — список. */
     val gridView: StateFlow<Boolean> = _gridView.asStateFlow()
 
     /**

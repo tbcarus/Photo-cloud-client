@@ -1,6 +1,10 @@
 package ru.tbcarus.photo_cloud_client.ui.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import ru.tbcarus.photo_cloud_client.media.hasAnyMediaReadPermission
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -37,10 +41,16 @@ fun NavigationGraph(
         ) }
         composable(Routes.Profile) { ProfileScreen() }
         composable(Routes.Library) {
+            val activityViewModel: FilesViewModel = hiltViewModel()
+            val activityState by activityViewModel.uiState.collectAsState()
+            val context = LocalContext.current
+            OnResumeEffect { activityViewModel.onMediaAccessChecked(context.hasAnyMediaReadPermission()) }
             LibraryScreen(
                 viewModel = libraryViewModel,
                 onOpenNetwork = { navController.navigate(Routes.Network) },
-                onOpenLogin = { navController.navigate(Routes.Login) }
+                onOpenLogin = { navController.navigate(Routes.Login) },
+                backupState = activityState.backupState,
+                onOpenActivity = { navController.navigateToTab(Routes.Files) }
             )
         }
         composable(Routes.Files) {

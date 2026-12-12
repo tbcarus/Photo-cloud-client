@@ -1,0 +1,89 @@
+"""Изолированный каталог UI-03A. Только loopback и случайный порт, без рабочего Server."""
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+import argparse
+import base64
+import hashlib
+import json
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--output-dir", default="build/ui03a")
+args = parser.parse_args()
+output = Path(args.output_dir)
+output.mkdir(parents=True, exist_ok=True)
+sample = Path(__file__).parents[2] / "test/resources/thumbnail/sample.jpg"
+image = sample.read_bytes()
+payload = base64.urlsafe_b64encode(json.dumps({"sub": "ui03a@example.test", "exp": int(time.time()) + 86400}).encode()).decode().rstrip("=")
+token = "eyJhbGciOiJub25lIn0." + payload + ".test"
+
+def folder(id, name, parent=1, kind="USER"):
+    return dict(id=id, name=name, parentId=parent, folderType=kind)
+
+folders = [folder(2, "Camera", kind="CAMERA"), folder(3, "Документы"), folder(4, "Поездка"), folder(5, "Пустая папка")]
+
+def file(id, name, mime, kind, size=2048):
+    return dict(id=id, folderId=4, originalFilename=name, mimeType=mime, fileType=kind,
+                checksum=hashlib.sha256(image if id == 10 else str(id).encode()).hexdigest(), size=size)
+
+files = [file(10, "Фото.jpg", "image/jpeg", "IMAGE", len(image)),
+         file(11, "Видео.mp4", "video/mp4", "VIDEO"),
+         file(12, "Билеты.pdf", "application/pdf", "DOCUMENT"),
+         file(13, "Без миниатюры.jpg", "image/jpeg", "IMAGE")]
+
+def page(items):
+    return dict(items=items, page=0, size=50, totalElements=len(items), totalPages=1, hasNext=False, hasPrevious=False)
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, data, status=200, mime="application/json"):
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        path = url.path
+        if path.endswith("/root"):
+            self.reply(folder(1, "root", None, "ROOT"))
+        elif path.endswith("/children"):
+            self.reply(folders if path.endswith("/1/children") else [])
+        elif path.endswith("/files"):
+            self.reply(page(files if parse_qs(url.query).get("folderId") == ["4"] else []))
+        elif path.endswith("/10/thumbnail") or path.endswith("/10/download"):
+            self.reply(image, mime="image/jpeg")
+        elif path.endswith("/thumbnail") or path.endswith("/download"):
+            self.reply({"message": "Fixture: content unavailable"}, 404)
+        elif path.endswith("unread-count"):
+            self.reply({"unreadCount": 0})
+        elif any(path.endswith(s) for s in ["shared-with-me", "/shares", "/links", "/notifications"]):
+            self.reply(page([]))
+        elif path.endswith("/test") or path.endswith("/auth"):
+            self.reply({"message": "OK"})
+        else:
+            self.reply({"message": "Unknown fixture route"}, 404)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.endswith("/login"):
+            self.reply({"accessToken": token, "refreshToken": "ui03a-test-refresh"})
+        elif self.path.endswith("/folders"):
+            value = json.loads(body)
+            created = folder(100 + len(folders), value["name"], value["parentId"])
+            folders.append(created)
+            self.reply(created)
+        else:
+            self.reply({"message": "OK"})
+
+    def log_message(self, fmt, *args):
+        with (output / "requests.log").open("a", encoding="utf-8") as log:
+            log.write((fmt % args) + "\n")
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+(output / "port.txt").write_text(str(server.server_port))
+server.serve_forever()

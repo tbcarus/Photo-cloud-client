@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.room.Room
@@ -169,11 +170,14 @@ class LibraryGridScreenTest {
     }
 
     private fun toGrid() {
-        compose.onNodeWithContentDescription("Показать плиткой").performClick()
+        if (!viewModel.gridView.value) compose.onNodeWithContentDescription("Показать плиткой").performClick()
         compose.waitForIdle()
     }
 
-    private fun tile(name: String) = compose.onNodeWithTag(TILE_TAG_PREFIX + name)
+    private fun tile(name: String): androidx.compose.ui.test.SemanticsNodeInteraction {
+        compose.onNodeWithTag(GRID_TAG).performScrollToNode(hasTestTag(TILE_TAG_PREFIX + name))
+        return compose.onNodeWithTag(TILE_TAG_PREFIX + name)
+    }
 
     private fun open(name: String) {
         tile(name).performClick()
@@ -184,8 +188,10 @@ class LibraryGridScreenTest {
         compose.onNodeWithTag(GRID_TAG).onChildren().fetchSemanticsNodes()
             .mapNotNull { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null } }
 
-    private fun menuOf(name: String) =
-        compose.onNode(hasContentDescription("Действия") and hasAnyAncestor(hasTestTag(TILE_TAG_PREFIX + name)))
+    private fun menuOf(name: String): androidx.compose.ui.test.SemanticsNodeInteraction {
+        tile(name)
+        return compose.onNode(hasContentDescription("Действия") and hasAnyAncestor(hasTestTag(TILE_TAG_PREFIX + name)))
+    }
 
     private fun pressBack() {
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -195,10 +201,12 @@ class LibraryGridScreenTest {
     private fun checkedBoxes() = compose.onAllNodes(isToggleable() and isOn())
 
     @Test
-    fun startsAsListAndSwitchesBothWays() {
+    fun startsAsGridAndSwitchesBothWays() {
+        compose.onNodeWithText("Файлы").assertExists()
+        compose.onNodeWithTag(GRID_TAG).assertExists()
+        compose.onNodeWithTag(LIST_TAG).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Показать списком").performClick()
         compose.onNodeWithTag(LIST_TAG).assertExists()
-        compose.onNodeWithTag(GRID_TAG).assertDoesNotExist()
-
         toGrid()
         compose.onNodeWithTag(GRID_TAG).assertExists()
         compose.onNodeWithTag(LIST_TAG).assertDoesNotExist()
@@ -230,7 +238,7 @@ class LibraryGridScreenTest {
                 "doc.pdf", "fake.jpg", "clip.mp4")
                 .map { TILE_TAG_PREFIX + it },
             // Последние плитки уходят за край экрана: порядок собирается до и после прокрутки к концу.
-            (gridTags() + compose.onNodeWithTag(GRID_TAG).performScrollToIndex(12).let { gridTags() }).distinct()
+            (0..12).flatMap { compose.onNodeWithTag(GRID_TAG).performScrollToIndex(it); gridTags() }.distinct()
         )
     }
 
@@ -241,6 +249,8 @@ class LibraryGridScreenTest {
         compose.onNodeWithTag(FOLDER_ICON_TAG_PREFIX + "CAMERA", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag(FOLDER_ICON_TAG_PREFIX + "AUTO_UPLOADS", useUnmergedTree = true).assertExists()
         // Robolectric без native graphics не декодирует картинку надёжно: проверяются запросы, а не пиксели.
+        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(9)
+        compose.waitForIdle()
         val requested = (1..server.requestCount).map { server.takeRequest().path }.toSet()
         assertEquals(listOf(jpeg, png, webp).map { "/api/v1/files/${it.id}/thumbnail" }.toSet(), requested)
         compose.onNodeWithTag(GRID_TAG).performScrollToIndex(12)
@@ -285,6 +295,7 @@ class LibraryGridScreenTest {
         assertEquals(null, viewModel.viewerFileId.value)
 
         compose.onNodeWithContentDescription("Показать списком").performClick()
+        compose.onNodeWithTag(LIST_TAG).performScrollToNode(androidx.compose.ui.test.hasText("picture.png"))
         compose.onNodeWithText("picture.png").performClick()
         compose.waitForIdle()
         assertEquals(png.id, viewModel.viewerFileId.value)
