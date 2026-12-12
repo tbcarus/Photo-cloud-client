@@ -138,7 +138,7 @@ private fun MainContent(
         Box {
             Scaffold(
                 topBar = {
-                    TopAppBar(
+                    if (currentRoute != Routes.Library) TopAppBar(
                         title = { Text("Photo Cloud") },
                         navigationIcon = {
                             if (currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) &&

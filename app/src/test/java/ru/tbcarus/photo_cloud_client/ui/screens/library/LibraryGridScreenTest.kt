@@ -19,6 +19,8 @@ import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
@@ -60,6 +62,7 @@ import ru.tbcarus.photo_cloud_client.backup.FakeScheduler
 import ru.tbcarus.photo_cloud_client.core.db.AppDatabase
 import ru.tbcarus.photo_cloud_client.core.network.ApiServiceFactory
 import ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 import ru.tbcarus.photo_cloud_client.core.storage.InMemoryTokenStorage
 import ru.tbcarus.photo_cloud_client.core.storage.Tokens
 import ru.tbcarus.photo_cloud_client.di.BaseUrlProvider
@@ -85,7 +88,7 @@ import java.util.Base64
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, qualifiers = "w411dp-h891dp")
+@Config(application = Application::class, sdk = [35], qualifiers = "w411dp-h891dp", shadows = [PopupWindowResources::class])
 class LibraryGridScreenTest {
 
     val compose = createAndroidComposeRule<ComponentActivity>()
@@ -93,6 +96,7 @@ class LibraryGridScreenTest {
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(ComposeTestSetup()).around(compose)
 
+    private val fontScale = androidx.compose.runtime.mutableStateOf(1f)
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val root = FolderDto(1, null, "root", "ROOT")
     private val camera = FolderDto(2, 1, "Camera", "CAMERA")
@@ -151,12 +155,19 @@ class LibraryGridScreenTest {
             Files.createTempDirectory("originals").toFile(), Files.createTempDirectory("originals-tmp").toFile(),
             OriginalCache.MAX_BYTES, { _, _ -> RemoteResult.NetworkError(IOException("offline")) }, { Long.MAX_VALUE }
         )
-        viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals))
+        viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals), mock(ServerPreferences::class.java).apply {
+            org.mockito.Mockito.`when`(libraryViewMode()).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.TILES_3))
+        })
         thumbnails = LibraryThumbnails(
             context, OkHttpClient(), librarySessionFlow(baseUrlProvider, tokens), UnconfinedTestDispatcher(),
             Files.createTempDirectory("thumbnails").toFile()
         )
-        compose.setContent { LibraryScreen(viewModel, onOpenNetwork = {}, onOpenLogin = {}, thumbnails = thumbnails) }
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, fontScale.value)
+            ) { LibraryScreen(viewModel, onOpenNetwork = {}, onOpenLogin = {}, thumbnails = thumbnails) }
+        }
         compose.waitForIdle()
     }
 
@@ -169,8 +180,20 @@ class LibraryGridScreenTest {
         Dispatchers.resetMain()
     }
 
+    private fun selectView(label: String) {
+        compose.onNodeWithContentDescription("Представление файлов").performClick()
+        compose.onNodeWithText(label).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun dismissMenu() {
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitForIdle()
+        compose.onNode(isPopup()).assertDoesNotExist()
+    }
+
     private fun toGrid() {
-        if (!viewModel.gridView.value) compose.onNodeWithContentDescription("Показать плиткой").performClick()
+        if (viewModel.viewMode.value == LibraryViewMode.LIST) selectView("Плитки 3")
         compose.waitForIdle()
     }
 
@@ -202,19 +225,117 @@ class LibraryGridScreenTest {
 
     @Test
     fun startsAsGridAndSwitchesBothWays() {
-        compose.onNodeWithText("Файлы").assertExists()
+        compose.onNodeWithText("Файлы").assertDoesNotExist()
+        compose.onNodeWithText("Корень").assertExists()
+        assertEquals(LibraryViewMode.TILES_3, viewModel.viewMode.value)
         compose.onNodeWithTag(GRID_TAG).assertExists()
         compose.onNodeWithTag(LIST_TAG).assertDoesNotExist()
-        compose.onNodeWithContentDescription("Показать списком").performClick()
+        selectView("Список")
         compose.onNodeWithTag(LIST_TAG).assertExists()
         toGrid()
         compose.onNodeWithTag(GRID_TAG).assertExists()
         compose.onNodeWithTag(LIST_TAG).assertDoesNotExist()
-        compose.onNodeWithContentDescription("Показать списком").performClick()
+        selectView("Список")
         compose.waitForIdle()
 
         compose.onNodeWithTag(LIST_TAG).assertExists()
-        compose.onNodeWithContentDescription("Показать плиткой").assertExists()
+        compose.onNodeWithContentDescription("Представление файлов").assertExists()
+    }
+
+    @Test
+    fun allThreeModesKeepUniformTilesAndContextActions() {
+        listOf("Плитки 2" to 2, "Плитки 3" to 3).forEach { (label, columns) ->
+            selectView(label)
+            assertEquals(columns, viewModel.viewMode.value.columns)
+            val cameraBounds = tile("Camera").fetchSemanticsNode().boundsInRoot
+            val alphaBounds = tile("Alpha").fetchSemanticsNode().boundsInRoot
+            val imageBounds = tile("photo.jpg").fetchSemanticsNode().boundsInRoot
+            assertEquals(cameraBounds.width, imageBounds.width, 1f)
+            assertEquals(cameraBounds.height, imageBounds.height, 1f)
+            assertEquals(alphaBounds.height, imageBounds.height, 1f)
+            menuOf("photo.jpg").performClick()
+            compose.onNodeWithText("Переименовать").assertExists()
+            dismissMenu()
+        }
+        selectView("Список")
+        compose.onNodeWithTag(LIST_TAG).assertExists()
+    }
+
+    private fun checkCompactLayout() {
+        val first = compose.onNodeWithTag(TILE_TAG_PREFIX + SHARED_SECTION_NAME).fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithTag(TILE_TAG_PREFIX + GRANTED_SECTION_NAME).fetchSemanticsNode().boundsInRoot
+        assertEquals(first.top, second.top, 1f)
+        assertEquals(first.height, second.height, 1f)
+        assertTrue(first.right <= second.left)
+        for (label in listOf("Доступно мне", "Предоставлено")) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(
+                androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+            ) { it(layouts) }
+            assertEquals(1, layouts.single().lineCount)
+            assertFalse(layouts.single().hasVisualOverflow)
+        }
+        val path = compose.onNodeWithTag("library-path").fetchSemanticsNode().boundsInRoot
+        val add = compose.onNodeWithContentDescription("Добавить").fetchSemanticsNode().boundsInRoot
+        assertTrue(path.right <= add.left)
+        menuOf("Camera").performClick()
+        compose.onNodeWithText("Поделиться").assertExists()
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test @Config(qualifiers = "w320dp-h720dp")
+    fun compactLayoutOnNarrowPhone() = checkCompactLayout()
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test @Config(qualifiers = "w600dp-h960dp")
+    fun compactLayoutOnWideScreen() = checkCompactLayout()
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test @Config(qualifiers = "w320dp-h720dp")
+    fun enlargedFontKeepsSharedLabelsAndEqualHeight() {
+        compose.runOnIdle { fontScale.value = 2f }
+        val first = compose.onNodeWithTag(TILE_TAG_PREFIX + SHARED_SECTION_NAME).fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithTag(TILE_TAG_PREFIX + GRANTED_SECTION_NAME).fetchSemanticsNode().boundsInRoot
+        assertEquals(first.height, second.height, 1f)
+        for (label in listOf("Доступно мне", "Предоставлено")) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(
+                androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+            ) { it(layouts) }
+            assertFalse(layouts.single().hasVisualOverflow)
+        }
+        compose.onNodeWithContentDescription(GRANTED_SECTION_NAME).assertExists()
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test @Config(qualifiers = "w320dp-h720dp")
+    fun longPathAndFilenameKeepBackAndMenuAccessible() {
+        val nested = FolderDto(80, alpha.id, "Очень длинное название вложенной папки с фотографиями", "USER")
+        val longFile = jpeg.copy(originalFilename = "Фотография с очень длинным названием из летнего путешествия.jpg")
+        repository.children[alpha.id] = listOf(nested)
+        repository.files["${nested.id}:0"] = FilePageDto(items = listOf(longFile))
+        open("Alpha")
+        open(nested.name)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithTag("library-path").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+        ) { it(layouts) }
+        assertEquals(1, layouts.single().lineCount)
+        assertTrue(layouts.single().isLineEllipsized(0))
+        val path = compose.onNodeWithTag("library-path").fetchSemanticsNode().boundsInRoot
+        val add = compose.onNodeWithContentDescription("Добавить").fetchSemanticsNode().boundsInRoot
+        assertTrue(path.right <= add.left)
+        val names = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(longFile.originalFilename.orEmpty(), useUnmergedTree = true).performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+        ) { it(names) }
+        assertEquals(2, names.single().lineCount)
+        assertTrue(names.single().isLineEllipsized(1))
+        menuOf(longFile.originalFilename.orEmpty()).performClick()
+        compose.onNodeWithText("Переименовать").assertExists()
+        dismissMenu()
+        pressBack()
+        compose.onNodeWithText("Корень / Alpha", substring = true).assertExists()
     }
 
     @Test
@@ -222,7 +343,7 @@ class LibraryGridScreenTest {
         val before = repository.calls.toList()
 
         toGrid()
-        compose.onNodeWithContentDescription("Показать списком").performClick()
+        selectView("Список")
         toGrid()
 
         assertEquals(before, repository.calls)
@@ -238,7 +359,7 @@ class LibraryGridScreenTest {
                 "doc.pdf", "fake.jpg", "clip.mp4")
                 .map { TILE_TAG_PREFIX + it },
             // Последние плитки уходят за край экрана: порядок собирается до и после прокрутки к концу.
-            (0..12).flatMap { compose.onNodeWithTag(GRID_TAG).performScrollToIndex(it); gridTags() }.distinct()
+            (0..11).flatMap { compose.onNodeWithTag(GRID_TAG).performScrollToIndex(it); gridTags() }.distinct()
         )
     }
 
@@ -253,7 +374,7 @@ class LibraryGridScreenTest {
         compose.waitForIdle()
         val requested = (1..server.requestCount).map { server.takeRequest().path }.toSet()
         assertEquals(listOf(jpeg, png, webp).map { "/api/v1/files/${it.id}/thumbnail" }.toSet(), requested)
-        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(12)
+        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(11)
         // PDF и HEIC под именем .jpg — значок типа, миниатюра не запрашивается.
         listOf(pdf, heic, clip).forEach {
             compose.onNodeWithTag(FILE_ICON_TAG_PREFIX + it.id, useUnmergedTree = true).assertExists()
@@ -271,7 +392,7 @@ class LibraryGridScreenTest {
         assertTrue(repository.calls.contains("children:${alpha.id}"))
         compose.onNodeWithText("Корень / Alpha", substring = true).assertExists()
         compose.onNodeWithText("Папка пуста").assertExists()
-        assertTrue(viewModel.gridView.value)
+        assertTrue(viewModel.viewMode.value != LibraryViewMode.LIST)
 
         compose.onNodeWithContentDescription("К родительской папке").performClick()
         compose.waitForIdle()
@@ -294,7 +415,7 @@ class LibraryGridScreenTest {
         compose.waitForIdle()
         assertEquals(null, viewModel.viewerFileId.value)
 
-        compose.onNodeWithContentDescription("Показать списком").performClick()
+        selectView("Список")
         compose.onNodeWithTag(LIST_TAG).performScrollToNode(androidx.compose.ui.test.hasText("picture.png"))
         compose.onNodeWithText("picture.png").performClick()
         compose.waitForIdle()
@@ -306,7 +427,7 @@ class LibraryGridScreenTest {
     @Test
     fun tappingVideoOpensPlayerFromGridAndList() {
         toGrid()
-        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(12)
+        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(11)
 
         tile("clip.mp4").performClick()
         compose.waitForIdle()
@@ -314,8 +435,8 @@ class LibraryGridScreenTest {
         assertEquals(null, viewModel.viewerFileId.value)
         viewModel.closeVideo()
 
-        compose.onNodeWithContentDescription("Показать списком").performClick()
-        compose.onNodeWithTag(LIST_TAG).performScrollToIndex(12)
+        selectView("Список")
+        compose.onNodeWithTag(LIST_TAG).performScrollToIndex(11)
         compose.onNodeWithText("clip.mp4").performClick()
         compose.waitForIdle()
         assertEquals(clip.id, viewModel.videoFileId.value)
@@ -333,9 +454,9 @@ class LibraryGridScreenTest {
         assertEquals(null, viewModel.videoFileId.value)
         viewModel.closePdf()
 
-        compose.onNodeWithContentDescription("Показать списком").performClick()
-        // Строки «Доступно мне» и «Предоставлено мной» в ROOT сдвигают файлы: PDF — одиннадцатая строка списка.
-        compose.onNodeWithTag(LIST_TAG).performScrollToIndex(10)
+        selectView("Список")
+        // Строки «Доступно мне» и «Предоставлено мной» в ROOT сдвигают файлы: PDF — десятая строка списка.
+        compose.onNodeWithTag(LIST_TAG).performScrollToIndex(9)
         compose.onNodeWithText("doc.pdf").performClick()
         compose.waitForIdle()
         assertEquals(pdf.id, viewModel.pdfFileId.value)
@@ -366,7 +487,7 @@ class LibraryGridScreenTest {
         compose.onNodeWithText("Выбрано: 2").assertExists()
         checkedBoxes().assertCountEquals(2)
 
-        compose.onNodeWithContentDescription("Показать списком").performClick()
+        selectView("Список")
         compose.waitForIdle()
         compose.onNodeWithTag(LIST_TAG).assertExists()
         compose.onNodeWithText("Выбрано: 2").assertExists()
@@ -478,7 +599,7 @@ class LibraryGridScreenTest {
 
         compose.onNodeWithTag(LIST_TAG).assertExists()
         compose.onNodeWithTag(GRID_TAG).assertDoesNotExist()
-        compose.onNodeWithContentDescription("Показать списком").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Представление файлов").assertIsNotEnabled()
         compose.onNodeWithText("Отмена").performClick()
         compose.waitForIdle()
 
@@ -551,5 +672,24 @@ class LibraryGridScreenTest {
             calls += key
             return failures[key] ?: LibraryResult.Success(value)
         }
+    }
+}
+
+// В JVM-сборке нет ресурсов AAR. Подставляем только служебный заголовок окна Popup;
+// содержимое меню, обработчики и проверки экрана остаются настоящими.
+@org.robolectric.annotation.Implements(android.content.res.Resources::class)
+class PopupWindowResources : org.robolectric.shadows.ShadowResources() {
+    @org.robolectric.annotation.RealObject
+    private lateinit var resources: android.content.res.Resources
+
+    @org.robolectric.annotation.Implementation
+    protected fun getString(id: Int): String =
+        if (id == androidx.compose.ui.R.string.default_popup_window_title) "Всплывающее окно"
+        else org.robolectric.util.reflector.Reflector.reflector(DirectResources::class.java, resources).getString(id)
+
+    @org.robolectric.util.reflector.ForType(android.content.res.Resources::class)
+    interface DirectResources {
+        @org.robolectric.util.reflector.Direct
+        fun getString(id: Int): String
     }
 }

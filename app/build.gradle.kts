@@ -114,6 +114,7 @@ dependencies {
     // Worker и DataStore в JVM-тестах: настоящий Context без Activity/UI и WorkManager Test APIs.
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")
+    testImplementation("androidx.test.espresso:espresso-core:3.5.1")
     testImplementation("androidx.work:work-testing:2.9.0")
     // Compose UI-тесты Library под Robolectric; версия совпадает с Compose, который приходит с Coil.
     testImplementation("androidx.compose.ui:ui-test-junit4:1.7.0")

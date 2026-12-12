@@ -16,6 +16,12 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class LibraryViewMode(val columns: Int) {
+    LIST(0), TILES_2(2), TILES_3(3);
+
+    companion object { val DEFAULT = TILES_3 }
+}
+
 enum class BackupNetworkMode { WIFI_ONLY, WIFI_AND_MOBILE }
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -31,6 +37,16 @@ class ServerPreferences @Inject constructor(
     private val IP_KEY = stringPreferencesKey("ip")
     private val PORT_KEY = stringPreferencesKey("port")
     private val BACKUP_NETWORK_KEY = stringPreferencesKey("backup_network_mode")
+
+    private val LIBRARY_VIEW_KEY = stringPreferencesKey("library_view_mode")
+
+    fun libraryViewMode(): Flow<LibraryViewMode> = context.dataStore.data.map { saved ->
+        LibraryViewMode.entries.firstOrNull { it.name == saved[LIBRARY_VIEW_KEY] } ?: LibraryViewMode.DEFAULT
+    }
+
+    suspend fun saveLibraryViewMode(mode: LibraryViewMode) {
+        context.dataStore.edit { it[LIBRARY_VIEW_KEY] = mode.name }
+    }
 
     fun connection(): Flow<Pair<String?, String?>> = context.dataStore.data.map {
         val saved = recoverAddress()

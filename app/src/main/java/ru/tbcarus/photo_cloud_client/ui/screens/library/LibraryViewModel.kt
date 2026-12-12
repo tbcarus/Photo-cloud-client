@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.tbcarus.photo_cloud_client.api.models.FileItemDto
@@ -55,6 +58,7 @@ class LibraryViewModel @Inject constructor(
     private val transfers: TransferManager,
     private val sources: BackupSourceRepository,
     private val externalFiles: ExternalFiles,
+    private val preferences: ServerPreferences,
     private val manualQueue: ManualUploadQueue? = null
 ) : ViewModel() {
 
@@ -70,18 +74,16 @@ class LibraryViewModel @Inject constructor(
     })
     val sharingState: StateFlow<SharingState> = sharing.state
 
-    // Вид — состояние экрана, а не каталога: загрузка папки и смена контекста его не сбрасывают. Только в памяти процесса.
-    private val _gridView = MutableStateFlow(true)
-    /** true — плитка (по умолчанию), false — список. */
-    val gridView: StateFlow<Boolean> = _gridView.asStateFlow()
+    private val _viewMode = MutableStateFlow(LibraryViewMode.DEFAULT)
+    val viewMode: StateFlow<LibraryViewMode> = _viewMode.asStateFlow()
+    private var viewModeChosen = false
 
-    /**
-     * Переключает вид. Индексы элементов в списке и плитке совпадают (папки, затем файлы), поэтому видимая строка
-     * сохраняется; смещение внутри строки у видов разное и сбрасывается. Каталог заново не запрашивается.
-     */
-    fun toggleView(firstVisibleIndex: Int) {
+    // Порядок элементов совпадает во всех представлениях; каталог повторно не загружаем.
+    fun selectView(mode: LibraryViewMode, firstVisibleIndex: Int) {
         saveScroll(firstVisibleIndex, 0)
-        _gridView.value = !_gridView.value
+        viewModeChosen = true
+        _viewMode.value = mode
+        viewModelScope.launch { preferences.saveLibraryViewMode(mode) }
     }
 
     // Открытый в полноэкранном просмотре файл; null — просмотр закрыт. Library под ним сохраняет папку и прокрутку.
@@ -242,6 +244,11 @@ class LibraryViewModel @Inject constructor(
         private set
 
     init {
+        viewModelScope.launch {
+            val saved = preferences.libraryViewMode().first()
+            // Позднее чтение настройки не должно отменять уже сделанный выбор.
+            if (!viewModeChosen) _viewMode.value = saved
+        }
         manualQueue?.let { queue ->
             viewModelScope.launch {
                 queue.observe().collect { jobs ->

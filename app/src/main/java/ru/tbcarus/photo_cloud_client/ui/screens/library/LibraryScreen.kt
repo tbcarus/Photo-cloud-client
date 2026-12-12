@@ -2,6 +2,13 @@ package ru.tbcarus.photo_cloud_client.ui.screens.library
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -18,7 +25,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CloudSync
@@ -125,7 +132,6 @@ private const val LOAD_MORE_THRESHOLD = 10
 private const val DISABLED_ALPHA = 0.38f
 private val THUMBNAIL_SIZE = 48.dp
 private val ICON_SIZE = 24.dp
-private val TILE_MIN_WIDTH = 160.dp
 private val TILE_ICON_SIZE = 48.dp
 
 // Метки для UI-тестов: по ним проверяются вид, значки и миниатюры.
@@ -166,9 +172,9 @@ private fun LibraryContent(
     val state by viewModel.uiState.collectAsState()
     val transfer by viewModel.transferState.collectAsState()
     val manualUploads by viewModel.manualUploads.collectAsState()
-    val gridView by viewModel.gridView.collectAsState()
+    val viewMode by viewModel.viewMode.collectAsState()
     // Выбор назначения и список «Доступно мне» (владелец и срок — во второй строке) всегда показываются списком.
-    val showGrid = gridView && !state.picking && !state.atSharedList && !state.inGranted
+    val showGrid = viewMode != LibraryViewMode.LIST && !state.picking && !state.atSharedList && !state.inGranted
 
     // Назначение запоминается до системного выбора: после гибели процесса открытая папка была бы уже другой.
     var destinationId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -215,9 +221,9 @@ private fun LibraryContent(
     }
 
     // Вне LazyColumn: при загрузке списка нет, а положение нужно сохранить при смене вкладки.
-    // Состояние прокрутки своё у каждого вида; при переключении позицию передаёт toggleView.
-    val listState = remember(state.contentVersion, showGrid) { LazyListState(viewModel.scrollIndex, viewModel.scrollOffset) }
-    val gridState = remember(state.contentVersion, showGrid) { LazyGridState(viewModel.scrollIndex, viewModel.scrollOffset) }
+    // Состояние прокрутки своё у каждого вида; при переключении позицию передаёт selectView.
+    val listState = remember(state.contentVersion, viewMode, showGrid) { LazyListState(viewModel.scrollIndex, viewModel.scrollOffset) }
+    val gridState = remember(state.contentVersion, viewMode, showGrid) { LazyGridState(viewModel.scrollIndex, viewModel.scrollOffset) }
     DisposableEffect(listState, gridState) {
         onDispose {
             if (showGrid) {
@@ -237,9 +243,9 @@ private fun LibraryContent(
         LibraryHeader(
             state = state,
             transferActive = transfer.isActive,
-            gridView = gridView,
-            onToggleView = {
-                viewModel.toggleView(if (showGrid) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex)
+            viewMode = viewMode,
+            onSelectView = { mode ->
+                viewModel.selectView(mode, if (showGrid) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex)
             },
             onRefresh = viewModel::refresh,
             onUp = viewModel::navigateUp,
@@ -364,7 +370,7 @@ private fun LibraryContent(
                         StateMessage(text = "Папка пуста")
                     } else {
                         if (showGrid) {
-                            LibraryGrid(state, gridState, viewModel, downloadEnabled = !transfer.isActive, thumbnails = thumbnails)
+                            LibraryGrid(state, gridState, viewModel, columns = viewMode.columns, downloadEnabled = !transfer.isActive, thumbnails = thumbnails)
                         } else {
                             LibraryList(state, listState, viewModel, downloadEnabled = !transfer.isActive, thumbnails = thumbnails)
                         }
@@ -378,60 +384,64 @@ private fun LibraryContent(
 private fun LibraryHeader(
     state: LibraryUiState,
     transferActive: Boolean,
-    gridView: Boolean,
-    onToggleView: () -> Unit,
+    viewMode: LibraryViewMode,
+    onSelectView: (LibraryViewMode) -> Unit,
     onRefresh: () -> Unit,
     onUp: () -> Unit,
     onUpload: (folder: Boolean) -> Unit,
     onCreateFolder: () -> Unit
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = "Файлы",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.weight(1f)
-        )
-        if (state.canCreateFolder) AddMenu(uploadEnabled = state.canUpload && !transferActive, onUpload, onCreateFolder)
-        // Значок показывает вид, в который переключит кнопка. Во время выбора назначения вид не меняется.
-        IconButton(onClick = onToggleView, enabled = !state.picking && !state.atSharedList && !state.inGranted) {
-            if (gridView) {
-                Icon(Icons.AutoMirrored.Filled.ViewList, contentDescription = "Показать списком")
-            } else {
-                Icon(Icons.Default.GridView, contentDescription = "Показать плиткой")
-            }
-        }
-        val canRefresh = state.status != LibraryStatus.NoServer && state.status != LibraryStatus.NoSession
-        IconButton(onClick = onRefresh, enabled = canRefresh) {
-            Icon(Icons.Default.Refresh, contentDescription = "Обновить")
-        }
-    }
-    if (state.path.isEmpty() && !state.inShared && !state.inGranted) return
-
-    // Длинный путь прокручивается: конец с текущей папкой виден сразу.
-    val pathScroll = rememberScrollState()
-    LaunchedEffect(state.path, pathScroll.maxValue) { pathScroll.scrollTo(pathScroll.maxValue) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         if (state.canGoUp) {
             IconButton(onClick = onUp) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = if (state.atSharedList || state.inGranted) "К моим файлам" else "К родительской папке"
-                )
+                Icon(Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = if (state.atSharedList || state.inGranted) "К моим файлам" else "К родительской папке")
             }
         }
         Text(
             text = when {
                 state.inGranted -> GRANTED_SECTION_NAME
                 state.inShared -> sharedPathLabel(state.path)
+                state.path.isEmpty() -> "Корень"
                 else -> libraryPathLabel(state.path)
             },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
-            modifier = Modifier
-                .horizontalScroll(pathScroll)
-                .padding(vertical = 4.dp)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).testTag("library-path")
         )
+        if (state.canCreateFolder) AddMenu(uploadEnabled = state.canUpload && !transferActive, onUpload, onCreateFolder)
+        var expanded by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { expanded = true }, enabled = !state.picking && !state.atSharedList && !state.inGranted) {
+                Icon(if (viewMode == LibraryViewMode.LIST) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                    contentDescription = "Представление файлов")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                LibraryViewMode.entries.forEach { mode ->
+                    DropdownMenuItem(
+                        text = { Text(when (mode) {
+                            LibraryViewMode.LIST -> "Список"
+                            LibraryViewMode.TILES_2 -> "Плитки 2"
+                            LibraryViewMode.TILES_3 -> "Плитки 3"
+                        }) },
+                        leadingIcon = {
+                            if (viewMode == mode) Icon(Icons.Default.Check, contentDescription = null)
+                            else Spacer(Modifier.size(24.dp))
+                        },
+                        modifier = Modifier.semantics {
+                            selected = viewMode == mode
+                            stateDescription = if (viewMode == mode) "Выбрано" else "Не выбрано"
+                        },
+                        onClick = { expanded = false; onSelectView(mode) }
+                    )
+                }
+            }
+        }
+        val canRefresh = state.status != LibraryStatus.NoServer && state.status != LibraryStatus.NoSession
+        IconButton(onClick = onRefresh, enabled = canRefresh) {
+            Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+        }
     }
 }
 
@@ -507,24 +517,7 @@ private fun LibraryList(
     val selection = state.selection
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag(LIST_TAG)) {
         if (state.showSharedEntry) {
-            item(key = SHARED_ENTRY_TAG) {
-                VirtualEntryRow(
-                    title = SHARED_SECTION_NAME,
-                    icon = Icons.Default.FolderShared,
-                    tag = SHARED_ENTRY_TAG,
-                    onClick = viewModel::openShared
-                )
-                HorizontalDivider()
-            }
-            item(key = GRANTED_ENTRY_TAG) {
-                VirtualEntryRow(
-                    title = GRANTED_SECTION_NAME,
-                    icon = Icons.Default.Share,
-                    tag = GRANTED_ENTRY_TAG,
-                    onClick = viewModel::openGranted
-                )
-                HorizontalDivider()
-            }
+            item(key = SHARED_ENTRY_TAG) { SharedEntries(viewModel) }
         }
         if (state.isEmpty) {
             item(key = "empty") { Text("Здесь пока нет файлов", modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -650,22 +643,27 @@ private fun fileActions(
 
 /** Виртуальный элемент корня библиотеки: вход в «Доступно мне» или «Предоставлено мной». Это не папка Server. */
 @Composable
-private fun VirtualEntryRow(title: String, icon: ImageVector, tag: String, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+private fun SharedEntries(viewModel: LibraryViewModel) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        VirtualEntryRow(SHARED_SECTION_NAME, "Доступно мне", Icons.Default.FolderShared, SHARED_ENTRY_TAG,
+            Modifier.weight(1f).fillMaxHeight(), viewModel::openShared)
+        VirtualEntryRow(GRANTED_SECTION_NAME, "Предоставлено", Icons.Default.Share, GRANTED_ENTRY_TAG,
+            Modifier.weight(1f).fillMaxHeight(), viewModel::openGranted)
+    }
+}
+
+@Composable
+private fun VirtualEntryRow(title: String, label: String, icon: ImageVector, tag: String, modifier: Modifier, onClick: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.primaryContainer)
-            .clickable(onClick = onClick)
-            .heightIn(min = 64.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clickable(onClick = onClick).semantics { contentDescription = title }
+            .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(TILE_TAG_PREFIX + title)
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp).testTag(tag))
-        Spacer(Modifier.width(10.dp))
-        Text(text = title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp).testTag(tag))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
     }
 }
 
@@ -801,6 +799,7 @@ private fun LibraryGrid(
     state: LibraryUiState,
     gridState: LazyGridState,
     viewModel: LibraryViewModel,
+    columns: Int,
     downloadEnabled: Boolean,
     thumbnails: LibraryThumbnails
 ) {
@@ -820,7 +819,7 @@ private fun LibraryGrid(
 
     val selection = state.selection
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(TILE_MIN_WIDTH),
+        columns = GridCells.Fixed(columns),
         state = gridState,
         modifier = Modifier
             .fillMaxSize()
@@ -830,12 +829,7 @@ private fun LibraryGrid(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (state.showSharedEntry) {
-            item(key = SHARED_ENTRY_TAG) {
-                VirtualEntryRow(SHARED_SECTION_NAME, Icons.Default.FolderShared, SHARED_ENTRY_TAG, viewModel::openShared)
-            }
-            item(key = GRANTED_ENTRY_TAG) {
-                VirtualEntryRow(GRANTED_SECTION_NAME, Icons.Default.Share, GRANTED_ENTRY_TAG, viewModel::openGranted)
-            }
+            item(key = SHARED_ENTRY_TAG, span = { GridItemSpan(maxLineSpan) }) { SharedEntries(viewModel) }
         }
         if (state.isEmpty) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -942,6 +936,9 @@ private fun LibraryTile(
             contentAlignment = Alignment.Center
         ) {
             preview()
+            if (selected == null) {
+                Box(Modifier.align(Alignment.TopEnd)) { ActionsMenu(actions) }
+            }
             if (selected != null) {
                 Checkbox(
                     checked = selected,
@@ -950,7 +947,7 @@ private fun LibraryTile(
                 )
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyMedium,
@@ -959,7 +956,6 @@ private fun LibraryTile(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (selected == null) ActionsMenu(actions) else Spacer(Modifier.height(48.dp))
         }
     }
 }

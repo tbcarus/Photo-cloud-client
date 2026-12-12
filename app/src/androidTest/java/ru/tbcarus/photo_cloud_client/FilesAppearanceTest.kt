@@ -10,6 +10,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
+import kotlinx.coroutines.flow.first
+import org.junit.Assert.assertEquals
 import java.io.File
 
 /** Запускается только на отдельном эмуляторе с ui03a-server.py и явно заданным портом. */
@@ -27,9 +30,24 @@ class FilesAppearanceTest {
         instrumentation.waitForIdleSync()
         // Снимок SurfaceFlinger должен успеть получить кадр, уже проверенный в дереве Compose.
         android.os.SystemClock.sleep(1_000)
-        val directory = File(instrumentation.targetContext.getExternalFilesDir(null), "ui03a").apply { mkdirs() }
+        val directory = File(instrumentation.targetContext.getExternalFilesDir(null), "ui03a1").apply { mkdirs() }
         instrumentation.uiAutomation.takeScreenshot().useBitmap { bitmap ->
             File(directory, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    private fun selectView(label: String) {
+        compose.onNodeWithContentDescription("Представление файлов").performClick()
+        compose.onNodeWithText(label).performClick()
+    }
+
+    // Отдельный запуск instrumentation после am force-stop проверяет новый процесс приложения.
+    @Test fun persistedModeAfterProcessRestart() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasTestTag("library-list"))
+            compose.onNodeWithContentDescription("Представление файлов").performClick()
+            compose.onNodeWithText("Список").assertIsSelected()
+            compose.onNodeWithText("Список").performClick()
         }
     }
 
@@ -37,7 +55,7 @@ class FilesAppearanceTest {
         val port = requireNotNull(InstrumentationRegistry.getArguments().getString("fixturePort"))
         require(port.toInt() in 1024..65535 && port != "8080")
         runBlocking { ServerPreferences(instrumentation.targetContext).saveConnection("10.0.2.2", port) }
-        ActivityScenario.launch(MainActivity::class.java).use {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasText("Email"))
             compose.onNodeWithText("Email").performTextInput("ui03a@example.test")
             compose.onNodeWithText("Password").performTextInput("test-password")
@@ -45,7 +63,17 @@ class FilesAppearanceTest {
             waitFor(hasTestTag("library-grid"))
             compose.onNodeWithTag("tile-Camera").assertExists()
             compose.onNodeWithTag("backup-summary").assertExists()
-            screenshot("root")
+            compose.onNodeWithText("Photo Cloud").assertDoesNotExist()
+            compose.onNodeWithTag("library-path").assertTextEquals("Корень")
+            screenshot("root-3")
+            selectView("Плитки 2")
+            screenshot("root-2")
+            runBlocking { assertEquals(LibraryViewMode.TILES_2, ServerPreferences(instrumentation.targetContext).libraryViewMode().first()) }
+            scenario.recreate()
+            waitFor(hasTestTag("tile-Поездка"))
+            compose.onNodeWithContentDescription("Представление файлов").performClick()
+            compose.onNodeWithText("Плитки 2").assertIsSelected()
+            compose.onNodeWithText("Плитки 3").performClick()
 
             compose.onNodeWithTag("tile-Пустая папка").performClick()
             waitFor(hasText("Папка пуста"))
@@ -53,10 +81,10 @@ class FilesAppearanceTest {
             waitFor(hasTestTag("tile-Поездка"))
             compose.onNodeWithTag("tile-Поездка").performClick()
             waitFor(hasTestTag("file-icon-13"))
-            screenshot("folder")
-            compose.onNodeWithContentDescription("Показать списком").performClick()
+            screenshot("folder-3")
+            selectView("Список")
             compose.onNodeWithTag("library-list").assertExists()
-            screenshot("list")
+            screenshot("folder-list")
 
             for ((name, close) in listOf("Фото.jpg" to "Закрыть просмотр", "Видео.mp4" to "Закрыть видео", "Билеты.pdf" to "Закрыть документ")) {
                 compose.onNodeWithText(name).performClick()
@@ -70,8 +98,8 @@ class FilesAppearanceTest {
             compose.onNodeWithText("Доступно мне").performClick()
             waitFor(hasText("Вам пока ничего не предоставили.", substring = true))
             compose.onNodeWithContentDescription("К моим файлам").performClick()
-            waitFor(hasText("Предоставлено мной"))
-            compose.onNodeWithText("Предоставлено мной").performClick()
+            waitFor(hasContentDescription("Предоставлено мной"))
+            compose.onNodeWithContentDescription("Предоставлено мной").performClick()
             waitFor(hasText("Вы пока никому не предоставили доступ.", substring = true))
             compose.onNodeWithContentDescription("К моим файлам").performClick()
             waitFor(hasTestTag("backup-summary"))

@@ -47,6 +47,7 @@ import ru.tbcarus.photo_cloud_client.backup.SourceAccess
 import ru.tbcarus.photo_cloud_client.core.db.AppDatabase
 import ru.tbcarus.photo_cloud_client.core.network.ApiServiceFactory
 import ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 import ru.tbcarus.photo_cloud_client.core.storage.InMemoryTokenStorage
 import ru.tbcarus.photo_cloud_client.core.storage.Tokens
 import ru.tbcarus.photo_cloud_client.di.BaseUrlProvider
@@ -129,7 +130,9 @@ class LibraryViewModelTest {
     }
 
     private fun createViewModel() {
-        viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals))
+        viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals), mock(ServerPreferences::class.java).apply {
+            org.mockito.Mockito.`when`(libraryViewMode()).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.TILES_3))
+        })
     }
 
     private fun opened(): LibraryViewModel {
