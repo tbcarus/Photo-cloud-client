@@ -81,10 +81,12 @@ class ServerAddressChangeTest {
     }
 
     @Test fun verifiedAddressMovesOnlySameAccountWithoutChangingIdentityOrProgress() = runBlocking {
+        prefs.saveManualDestination(old, "alice", listOf(1, 7))
         server.enqueue(ok()); server.enqueue(ok())
         change()
         assertEquals(ConnectionStatus.SUCCESS, vm.uiState.value.connectionStatus)
         val url = "http://127.0.0.1:${server.port}/"
+        assertEquals(listOf(1L, 7L), prefs.manualDestination(url, "alice"))
         assertEquals(manual.copy(serverUrl = url), db.manualUploadDao().get("job"))
         assertEquals(old, db.manualUploadDao().get("other")!!.serverUrl)
         assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get("done")!!.status)

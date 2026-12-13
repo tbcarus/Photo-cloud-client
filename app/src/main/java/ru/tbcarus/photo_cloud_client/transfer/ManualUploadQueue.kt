@@ -57,12 +57,13 @@ class ManualUploadQueue @Inject constructor(
     }
 
     /** Разрешения закрепляются до записи заданий; каждый файл затем живёт независимо от экрана. */
-    suspend fun enqueue(destination: UploadDestination, uris: List<Uri>) = withContext(Dispatchers.IO) {
-        transferControl.run { enqueueMutex.withLock { persist(destination, uris) } }
+    suspend fun enqueue(destination: UploadDestination, uris: List<Uri>, expectedAccount: BackupAccount? = null) = withContext(Dispatchers.IO) {
+        transferControl.run { enqueueMutex.withLock { persist(destination, uris, expectedAccount) } }
     }
 
-    private suspend fun persist(destination: UploadDestination, uris: List<Uri>) {
-        val account = accounts.current() ?: return
+    private suspend fun persist(destination: UploadDestination, uris: List<Uri>, expectedAccount: BackupAccount?) {
+        val account = checkNotNull(accounts.current()) { "Войдите в аккаунт для загрузки" }
+        check(expectedAccount == null || account == expectedAccount) { "Аккаунт изменился. Повторите выбор файлов." }
         val firstOrder = maxOf(System.currentTimeMillis(), (dao.latestCreatedAt() ?: 0L) + 1L)
         val jobs = uris.mapIndexed { index, uri ->
             val permission = try { documents.persistRead(uri); null } catch (e: Exception) { "Нет постоянного доступа к файлу" }
@@ -134,7 +135,7 @@ class ManualUploadQueue @Inject constructor(
                 }
             }
             val uri = Uri.parse(job.uri)
-            if (!documents.hasPersistedRead(uri)) return fail(job, "Нет постоянного доступа к файлу")
+            if (!documents.hasBackgroundRead(uri)) return fail(job, "Нет постоянного доступа к файлу")
             val current = documents.describe(uri)
             if (current.problem != null || current.name == null) return fail(job, "Исходный файл недоступен")
             dao.retryReady(job.id, current.name, current.size, current.mimeType, documents.lastModified(uri))
@@ -150,7 +151,7 @@ class ManualUploadQueue @Inject constructor(
         libraryNameProblem(job.name)?.let { return fail(job, it) }
         if (job.isRoot && isReservedRootName(job.name)) return fail(job, TransferManager.RESERVED_NAME)
         val uri = Uri.parse(job.uri)
-        if (!documents.hasPersistedRead(uri)) return fail(job, "Нет постоянного доступа к файлу")
+        if (!documents.hasBackgroundRead(uri)) return fail(job, "Нет постоянного доступа к файлу")
         val current = documents.describe(uri)
         if (current.problem != null) return fail(job, "Исходный файл недоступен или удалён")
         if (current.size != job.size || current.name != job.name ||

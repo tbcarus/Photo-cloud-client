@@ -38,6 +38,38 @@ class ManualUploadQueueTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val account = BackupAccount("http://server/", "alice")
 
+    @Test fun mediaStoreJobSurvivesReopeningDatabaseAndReportsRevokedAccess() = runBlocking {
+        val name = "manual-media-${UUID.randomUUID()}.db"
+        var db = AppDatabase.build(context, name)
+        try {
+            var readable = true
+            val docs = object : LocalDocuments(context) {
+                override fun hasBackgroundRead(uri: Uri) = readable
+                override fun hasPersistedRead(uri: Uri): Boolean = error("MediaStore must not use SAF grants")
+                override fun describe(uri: Uri) = LocalFile(uri, "local.mp4", 3, "video/mp4")
+                override fun lastModified(uri: Uri): Long? = 1
+            }
+            val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
+                override suspend fun current() = account
+                override fun observe(): Flow<BackupAccount?> = flowOf(account)
+            }
+            val resumable = Mockito.mock(ResumableUpload::class.java)
+            Mockito.`when`(resumable.cleanupManual(account, WorkBudget.UNLIMITED)).thenReturn(true)
+            fun queue() = ManualUploadQueue(db.manualUploadDao(), accounts, docs, Mockito.mock(TransferRemote::class.java), resumable, Mockito.mock(ManualUploadScheduler::class.java))
+            queue().enqueue(UploadDestination(7, false), listOf(Uri.parse("content://media/external/video/media/7")), account)
+            val job = db.manualUploadDao().next(account.serverUrl, account.accountId)!!
+            assertEquals(ManualUploadJob.QUEUED, job.status)
+            db.close()
+            db = AppDatabase.build(context, name)
+            readable = false
+            assertFalse(queue().run(WorkBudget.UNLIMITED))
+            val failed = db.manualUploadDao().get(job.id)!!
+            assertEquals(ManualUploadJob.FAILED, failed.status)
+            assertTrue(!failed.error.isNullOrBlank())
+            assertEquals(job.uri, failed.uri)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
     @Test fun filesAreSentInRoomOrderAndOnlyOnce() = runBlocking {
         val name = "manual-queue-${UUID.randomUUID()}.db"
         val db = AppDatabase.build(context, name)

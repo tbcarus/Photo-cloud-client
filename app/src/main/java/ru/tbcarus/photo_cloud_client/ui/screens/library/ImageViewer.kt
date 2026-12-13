@@ -247,7 +247,7 @@ internal fun viewerErrorText(reason: ViewerError): String = when (reason) {
 
 /** Двойное нажатие и сведение пальцев масштабируют, перетаскивание сдвигает увеличенное изображение. */
 @Composable
-private fun ZoomableImage(image: ViewerImage.Shown, onZoomChanged: (Boolean) -> Unit) {
+internal fun ZoomableImage(image: ViewerImage.Shown, onZoomChanged: (Boolean) -> Unit) {
     val bitmap = remember(image) { image.bitmap.asImageBitmap() }
     var transform by remember(image) { mutableStateOf(ViewerTransform()) }
     var container by remember { mutableStateOf(Size.Zero) }

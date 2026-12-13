@@ -86,20 +86,32 @@ open class LocalDocuments @Inject constructor(
     }
 
     open fun lastModified(uri: Uri): Long? = try {
-        resolver.query(uri, arrayOf(Document.COLUMN_LAST_MODIFIED), null, null, null)
-            ?.use { if (it.moveToFirst()) it.longOrNull(Document.COLUMN_LAST_MODIFIED) else null }
+        val column = if (isMediaStoreUri(uri)) android.provider.MediaStore.MediaColumns.DATE_MODIFIED else Document.COLUMN_LAST_MODIFIED
+        resolver.query(uri, arrayOf(column), null, null, null)
+            ?.use { if (it.moveToFirst()) it.longOrNull(column) else null }
     } catch (_: Exception) {
         null
     }
 
     open fun persistRead(uri: Uri) {
+        if (isMediaStoreUri(uri)) {
+            check(hasBackgroundRead(uri)) { "Нет доступа к медиатеке" }
+            return
+        }
         resolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+    // MediaStore не выдаёт SAF grants. Проверяем реальную возможность чтения заново при каждой передаче.
+    open fun hasBackgroundRead(uri: Uri): Boolean = if (isMediaStoreUri(uri)) {
+        try { resolver.openFileDescriptor(uri, "r")?.use { true } ?: false }
+        catch (_: Exception) { false }
+    } else hasPersistedRead(uri)
 
     open fun hasPersistedRead(uri: Uri): Boolean =
         resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
 
     open fun releaseRead(uri: Uri) {
+        if (isMediaStoreUri(uri)) return
         resolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
@@ -218,6 +230,10 @@ open class LocalDocuments @Inject constructor(
         return if (index < 0 || isNull(index)) null else getLong(index)
     }
 }
+
+internal fun isMediaStoreUri(uri: Uri): Boolean =
+    uri.scheme == "content" && uri.authority == android.provider.MediaStore.AUTHORITY &&
+        uri.pathSegments.let { it.size == 4 && it[1] in listOf("images", "video") && it[2] == "media" && it[3].toLongOrNull() != null }
 
 internal fun InputStream.skipExactly(offset: Long): InputStream {
     var remaining = offset

@@ -157,7 +157,18 @@ fun LibraryScreen(
     onOpenActivity: (() -> Unit)? = null
 ) {
     MaterialTheme(colorScheme = FilesColorScheme) {
-        LibraryContent(viewModel, onOpenNetwork, onOpenLogin, thumbnails, backupState, onOpenActivity)
+        var phone by remember { mutableStateOf(false) }
+        val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = { phone = false }) { Text(if (!phone) "● В облаке" else "В облаке") }
+                TextButton(onClick = { phone = true }) { Text(if (phone) "● На телефоне" else "На телефоне") }
+            }
+            saved.SaveableStateProvider(phone) {
+                if (phone) PhoneScreen() else
+                    LibraryContent(viewModel, onOpenNetwork, onOpenLogin, thumbnails, backupState, onOpenActivity)
+            }
+        }
     }
 }
 
@@ -183,8 +194,23 @@ private fun LibraryContent(
     fun takeDestination(): UploadDestination? =
         destinationId?.let { UploadDestination(it, destinationIsRoot) }.also { destinationId = null }
 
+    var manualDialog by remember { mutableStateOf(false) }
+    val localContext = LocalContext.current
+    var manualFiles by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    if (manualDialog) {
+        val uploadModel: PhoneViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+        LaunchedEffect(manualFiles) { if (manualFiles.isNotEmpty()) { uploadModel.begin(manualFiles); manualFiles = emptyList() } }
+        PhoneUploadDialog(uploadModel)
+        val uploadState by uploadModel.state.collectAsState()
+        LaunchedEffect(uploadState.message) {
+            uploadState.message?.let { android.widget.Toast.makeText(localContext, it, android.widget.Toast.LENGTH_SHORT).show() }
+        }
+    }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        takeDestination()?.let { if (uris.isNotEmpty()) viewModel.uploadFiles(it, uris) }
+        takeDestination()?.let { if (uris.isNotEmpty()) {
+            uris.forEach { uri -> runCatching { localContext.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+            manualFiles = uris; manualDialog = true
+        } }
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         takeDestination()?.let { destination -> uri?.let { viewModel.uploadFolder(destination, it) } }
@@ -916,7 +942,7 @@ private fun LibraryGrid(
 /** Галерея использует те же действия и выделение; у объектов только для чтения долгий тап открывает действия. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GalleryTile(
+internal fun GalleryTile(
     name: String,
     media: Boolean,
     video: Boolean,

@@ -45,6 +45,15 @@ class ServerPreferences @Inject constructor(
 
     private val CAMERA_VIEW_KEY = stringPreferencesKey("camera_view_mode")
 
+    private fun uploadKey(server: String, account: String) = stringPreferencesKey("manual_destination:$server:$account")
+
+    suspend fun manualDestination(server: String, account: String): List<Long> =
+        context.dataStore.data.first()[uploadKey(server, account)]?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
+
+    suspend fun saveManualDestination(server: String, account: String, path: List<Long>) {
+        context.dataStore.edit { it[uploadKey(server, account)] = path.joinToString(",") }
+    }
+
     fun libraryViewMode(isCamera: Boolean = false): Flow<LibraryViewMode> = context.dataStore.data.map { saved ->
         LibraryViewMode.entries.firstOrNull { it.name == saved[if (isCamera) CAMERA_VIEW_KEY else LIBRARY_VIEW_KEY] }
             ?: if (isCamera) LibraryViewMode.CAMERA_DEFAULT else LibraryViewMode.DEFAULT
@@ -102,6 +111,12 @@ class ServerPreferences @Inject constructor(
         val account = checkNotNull(saved[ACCOUNT])
         val newUrl = checkNotNull(buildBaseUrl(saved[IP_KEY], saved[PORT_KEY]))
         database.get().serverAddressDao().rebind(oldUrl, newUrl, account)
-        return context.dataStore.edit { it.remove(OLD_URL); it.remove(ACCOUNT) }
+        return context.dataStore.edit {
+            it[uploadKey(oldUrl, account)]?.let { path ->
+                it[uploadKey(newUrl, account)] = path
+                it.remove(uploadKey(oldUrl, account))
+            }
+            it.remove(OLD_URL); it.remove(ACCOUNT)
+        }
     }
 }
