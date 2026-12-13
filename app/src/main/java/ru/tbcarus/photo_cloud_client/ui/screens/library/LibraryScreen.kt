@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
@@ -298,7 +299,20 @@ private fun LibraryContent(
             )
         }
         state.selection?.let { selection ->
-            SelectionPanel(state, selection, viewModel)
+            SelectionPanel(state, selection, viewModel,
+                singleActions = if (viewMode == LibraryViewMode.GALLERY && selection.size == 1) {
+                    when (val item = selection.items.single()) {
+                        is LibraryItem.File -> fileActions(state.copy(selection = null), item.file, viewModel, !transfer.isActive) {
+                            viewModel.saveScroll(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                        }
+                        is LibraryItem.Folder -> folderActions(state.copy(selection = null), item.folder, viewModel) {
+                            viewModel.saveScroll(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                        }
+                    }.map { action ->
+                        action.copy(onClick = { viewModel.exitSelection(); action.onClick() })
+                    }
+                } else emptyList()
+            )
             if (selection.confirmingDelete) {
                 GroupDeleteDialog(selection, onConfirm = viewModel::confirmGroupDelete, onDismiss = viewModel::dismissGroupDelete)
             }
@@ -370,7 +384,7 @@ private fun LibraryContent(
                         StateMessage(text = "Папка пуста")
                     } else {
                         if (showGrid) {
-                            LibraryGrid(state, gridState, viewModel, columns = viewMode.columns, downloadEnabled = !transfer.isActive, thumbnails = thumbnails)
+                            LibraryGrid(state, gridState, viewModel, columns = viewMode.columns, gallery = viewMode == LibraryViewMode.GALLERY, downloadEnabled = !transfer.isActive, thumbnails = thumbnails)
                         } else {
                             LibraryList(state, listState, viewModel, downloadEnabled = !transfer.isActive, thumbnails = thumbnails)
                         }
@@ -424,6 +438,7 @@ private fun LibraryHeader(
                             LibraryViewMode.LIST -> "Список"
                             LibraryViewMode.TILES_2 -> "Плитки 2"
                             LibraryViewMode.TILES_3 -> "Плитки 3"
+                            LibraryViewMode.GALLERY -> "Галерея"
                         }) },
                         leadingIcon = {
                             if (viewMode == mode) Icon(Icons.Default.Check, contentDescription = null)
@@ -800,6 +815,7 @@ private fun LibraryGrid(
     gridState: LazyGridState,
     viewModel: LibraryViewModel,
     columns: Int,
+    gallery: Boolean,
     downloadEnabled: Boolean,
     thumbnails: LibraryThumbnails
 ) {
@@ -824,9 +840,9 @@ private fun LibraryGrid(
         modifier = Modifier
             .fillMaxSize()
             .testTag(GRID_TAG),
-        contentPadding = PaddingValues(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        contentPadding = PaddingValues(vertical = if (gallery) 2.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (gallery) 2.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (gallery) 2.dp else 8.dp)
     ) {
         if (state.showSharedEntry) {
             item(key = SHARED_ENTRY_TAG, span = { GridItemSpan(maxLineSpan) }) { SharedEntries(viewModel) }
@@ -839,6 +855,7 @@ private fun LibraryGrid(
         gridItems(state.folders, key = { "folder-${it.id}" }) { folder ->
             val selectable = state.canSelect(folder)
             LibraryTile(
+                gallery = gallery,
                 name = folder.name,
                 actions = if (selection != null) emptyList() else folderActions(state, folder, viewModel, ::keepPosition),
                 selected = selection?.takeIf { selectable }?.contains(folder),
@@ -854,12 +871,15 @@ private fun LibraryGrid(
                     null
                 }
             ) {
-                FolderIcon(folderKind(folder), size = TILE_ICON_SIZE)
+                FolderIcon(folderKind(folder), size = if (gallery) 32.dp else TILE_ICON_SIZE)
             }
         }
         gridItems(state.files, key = { "file-${it.id}" }) { file ->
             val selectable = state.canSelect(file)
             LibraryTile(
+                gallery = gallery,
+                media = file.fileType == "IMAGE" || file.fileType == "VIDEO",
+                video = file.fileType == "VIDEO",
                 name = file.originalFilename.orEmpty(),
                 actions = if (selection != null) emptyList() else fileActions(state, file, viewModel, downloadEnabled, ::keepPosition),
                 selected = selection?.takeIf { selectable }?.contains(file),
@@ -877,7 +897,8 @@ private fun LibraryGrid(
                     },
                     thumbnails = thumbnails,
                     modifier = Modifier.fillMaxSize(),
-                    iconSize = TILE_ICON_SIZE
+                    iconSize = if (gallery) 32.dp else TILE_ICON_SIZE,
+                    crop = gallery
                 )
             }
         }
@@ -892,6 +913,67 @@ private fun LibraryGrid(
     }
 }
 
+/** Галерея использует те же действия и выделение; у объектов только для чтения долгий тап открывает действия. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GalleryTile(
+    name: String,
+    media: Boolean,
+    video: Boolean,
+    actions: List<RowAction>,
+    selected: Boolean?,
+    onClick: (() -> Unit)?,
+    onLongClick: (() -> Unit)?,
+    preview: @Composable () -> Unit
+) {
+    var showActions by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(1f)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .combinedClickable(
+                enabled = onClick != null || onLongClick != null || actions.isNotEmpty(),
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick ?: actions.takeIf { it.isNotEmpty() }?.let { { showActions = true } }
+            )
+            .semantics {
+                contentDescription = name
+                if (selected != null) this.selected = selected
+            }
+            .testTag(TILE_TAG_PREFIX + name),
+        contentAlignment = Alignment.Center
+    ) {
+        if (media) preview() else Column(
+            Modifier.fillMaxSize().padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { preview() }
+            Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+        }
+        if (video) Icon(Icons.Default.PlayArrow, contentDescription = "Видео",
+            tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp)).size(20.dp))
+        if (selected == true) Box(Modifier.fillMaxSize().border(3.dp, MaterialTheme.colorScheme.primary))
+        if (selected != null) Checkbox(checked = selected, onCheckedChange = { onClick?.invoke() },
+            modifier = Modifier.align(Alignment.TopStart).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)))
+    }
+    if (showActions) AlertDialog(
+        onDismissRequest = { showActions = false },
+        title = { Text(name) },
+        text = {
+            Column {
+                actions.forEach { action ->
+                    TextButton(enabled = action.enabled, onClick = { showActions = false; action.onClick() }) {
+                        Text(action.label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showActions = false }) { Text("Закрыть") } }
+    )
+}
+
 /**
  * Плитка объекта: область превью (миниатюра вписывается без искажения) и имя до двух строк.
  * [selected] — отметка в режиме выделения, null — объект не выделяется; выделенная плитка обведена и подсвечена.
@@ -899,6 +981,9 @@ private fun LibraryGrid(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryTile(
+    gallery: Boolean = false,
+    media: Boolean = false,
+    video: Boolean = false,
     name: String,
     actions: List<RowAction>,
     selected: Boolean?,
@@ -906,6 +991,10 @@ private fun LibraryTile(
     onLongClick: (() -> Unit)?,
     preview: @Composable () -> Unit
 ) {
+    if (gallery) {
+        GalleryTile(name, media, video, actions, selected, onClick, onLongClick, preview)
+        return
+    }
     val shape = RoundedCornerShape(16.dp)
     val border = if (selected == true) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
@@ -1378,7 +1467,7 @@ private fun DeleteDialog(deletion: Deletion, onConfirm: () -> Unit, onRefresh: (
 
 /** Панель режима выделения: число выбранных, выход, команды выделения и групповые операции. */
 @Composable
-private fun SelectionPanel(state: LibraryUiState, selection: Selection, viewModel: LibraryViewModel) {
+private fun SelectionPanel(state: LibraryUiState, selection: Selection, viewModel: LibraryViewModel, singleActions: List<RowAction> = emptyList()) {
     var menu by remember { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -1393,6 +1482,7 @@ private fun SelectionPanel(state: LibraryUiState, selection: Selection, viewMode
                     Icon(Icons.Default.Close, contentDescription = "Закрыть выделение")
                 }
                 Text("Выбрано: ${selection.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                if (singleActions.isNotEmpty()) ActionsMenu(singleActions)
                 Box {
                     IconButton(onClick = { menu = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Команды выделения")
@@ -1596,7 +1686,8 @@ private fun FileThumbnail(
     thumbnail: Thumbnail?,
     thumbnails: LibraryThumbnails,
     modifier: Modifier = Modifier.size(THUMBNAIL_SIZE),
-    iconSize: Dp = ICON_SIZE
+    iconSize: Dp = ICON_SIZE,
+    crop: Boolean = false
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         // Неудача 404/415/422 запоминается до смены контекста: повторный показ строки не повторяет запрос.
@@ -1622,10 +1713,10 @@ private fun FileThumbnail(
                 model = request,
                 imageLoader = thumbnails.imageLoader,
                 contentDescription = null,
-                contentScale = ContentScale.Fit,
+                contentScale = if (crop) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(if (crop) 0.dp else 4.dp))
                     .testTag(THUMBNAIL_TAG_PREFIX + file.id),
                 onState = { state ->
                     loaded = when (state) {

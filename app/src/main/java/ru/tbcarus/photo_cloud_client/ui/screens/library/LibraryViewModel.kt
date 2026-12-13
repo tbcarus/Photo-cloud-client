@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
 import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 import kotlinx.coroutines.isActive
@@ -75,15 +78,19 @@ class LibraryViewModel @Inject constructor(
     val sharingState: StateFlow<SharingState> = sharing.state
 
     private val _viewMode = MutableStateFlow(LibraryViewMode.DEFAULT)
-    val viewMode: StateFlow<LibraryViewMode> = _viewMode.asStateFlow()
-    private var viewModeChosen = false
+    private val _cameraViewMode = MutableStateFlow(LibraryViewMode.CAMERA_DEFAULT)
+    val viewMode: StateFlow<LibraryViewMode> = combine(_uiState, _viewMode, _cameraViewMode) { state, ordinary, camera ->
+        if (state.currentFolder?.isCamera == true) camera else ordinary
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryViewMode.DEFAULT)
+    private val viewModeChosen = mutableSetOf<Boolean>()
 
     // Порядок элементов совпадает во всех представлениях; каталог повторно не загружаем.
     fun selectView(mode: LibraryViewMode, firstVisibleIndex: Int) {
         saveScroll(firstVisibleIndex, 0)
-        viewModeChosen = true
-        _viewMode.value = mode
-        viewModelScope.launch { preferences.saveLibraryViewMode(mode) }
+        val isCamera = _uiState.value.currentFolder?.isCamera == true
+        viewModeChosen += isCamera
+        (if (isCamera) _cameraViewMode else _viewMode).value = mode
+        viewModelScope.launch { preferences.saveLibraryViewMode(mode, isCamera) }
     }
 
     // Открытый в полноэкранном просмотре файл; null — просмотр закрыт. Library под ним сохраняет папку и прокрутку.
@@ -244,10 +251,12 @@ class LibraryViewModel @Inject constructor(
         private set
 
     init {
-        viewModelScope.launch {
-            val saved = preferences.libraryViewMode().first()
-            // Позднее чтение настройки не должно отменять уже сделанный выбор.
-            if (!viewModeChosen) _viewMode.value = saved
+        listOf(false, true).forEach { isCamera ->
+            viewModelScope.launch {
+                val saved = preferences.libraryViewMode(isCamera).first()
+                // Позднее чтение настройки не должно отменять уже сделанный выбор.
+                if (isCamera !in viewModeChosen) (if (isCamera) _cameraViewMode else _viewMode).value = saved
+            }
         }
         manualQueue?.let { queue ->
             viewModelScope.launch {

@@ -10,6 +10,7 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--output-dir", default="build/ui03a")
+parser.add_argument("--gallery", action="store_true")
 args = parser.parse_args()
 output = Path(args.output_dir)
 output.mkdir(parents=True, exist_ok=True)
@@ -52,10 +53,17 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/root"):
             self.reply(folder(1, "root", None, "ROOT"))
         elif path.endswith("/children"):
-            self.reply(folders if path.endswith("/1/children") else [])
+            self.reply(folders if path.endswith("/1/children") else [folder(6, "Вложенная папка", 4)] if args.gallery and path.endswith("/4/children") else [])
         elif path.endswith("/files"):
-            self.reply(page(files if parse_qs(url.query).get("folderId") == ["4"] else []))
-        elif path.endswith("/10/thumbnail") or path.endswith("/10/download"):
+            query = parse_qs(url.query)
+            if args.gallery and query.get("folderId") == ["2"]:
+                number = int(query.get("page", ["0"])[0])
+                size = int(query.get("size", ["50"])[0])
+                items = [dict(file(1000+i, f"Фото {i:05}.jpg", "image/jpeg", "IMAGE", len(image)), folderId=2) for i in range(number*size, min((number+1)*size, 20000))]
+                self.reply(dict(items=items, page=number, size=size, totalElements=20000, totalPages=(20000+size-1)//size, hasNext=(number+1)*size < 20000, hasPrevious=number > 0))
+            else:
+                self.reply(page(files if query.get("folderId") == ["4"] else []))
+        elif path.endswith("/10/thumbnail") or path.endswith("/10/download") or (args.gallery and path.endswith("/thumbnail") and int(path.split("/")[-2]) >= 1000):
             self.reply(image, mime="image/jpeg")
         elif path.endswith("/thumbnail") or path.endswith("/download"):
             self.reply({"message": "Fixture: content unavailable"}, 404)

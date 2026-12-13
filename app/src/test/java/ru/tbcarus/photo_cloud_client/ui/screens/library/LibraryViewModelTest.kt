@@ -132,6 +132,7 @@ class LibraryViewModelTest {
     private fun createViewModel() {
         viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals), mock(ServerPreferences::class.java).apply {
             org.mockito.Mockito.`when`(libraryViewMode()).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.TILES_3))
+            org.mockito.Mockito.`when`(libraryViewMode(true)).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.GALLERY))
         })
     }
 

@@ -17,9 +17,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class LibraryViewMode(val columns: Int) {
-    LIST(0), TILES_2(2), TILES_3(3);
+    LIST(0), TILES_2(2), TILES_3(3), GALLERY(4);
 
-    companion object { val DEFAULT = TILES_3 }
+    companion object {
+        val DEFAULT = TILES_3
+        val CAMERA_DEFAULT = GALLERY
+    }
 }
 
 enum class BackupNetworkMode { WIFI_ONLY, WIFI_AND_MOBILE }
@@ -40,12 +43,15 @@ class ServerPreferences @Inject constructor(
 
     private val LIBRARY_VIEW_KEY = stringPreferencesKey("library_view_mode")
 
-    fun libraryViewMode(): Flow<LibraryViewMode> = context.dataStore.data.map { saved ->
-        LibraryViewMode.entries.firstOrNull { it.name == saved[LIBRARY_VIEW_KEY] } ?: LibraryViewMode.DEFAULT
+    private val CAMERA_VIEW_KEY = stringPreferencesKey("camera_view_mode")
+
+    fun libraryViewMode(isCamera: Boolean = false): Flow<LibraryViewMode> = context.dataStore.data.map { saved ->
+        LibraryViewMode.entries.firstOrNull { it.name == saved[if (isCamera) CAMERA_VIEW_KEY else LIBRARY_VIEW_KEY] }
+            ?: if (isCamera) LibraryViewMode.CAMERA_DEFAULT else LibraryViewMode.DEFAULT
     }
 
-    suspend fun saveLibraryViewMode(mode: LibraryViewMode) {
-        context.dataStore.edit { it[LIBRARY_VIEW_KEY] = mode.name }
+    suspend fun saveLibraryViewMode(mode: LibraryViewMode, isCamera: Boolean = false) {
+        context.dataStore.edit { it[if (isCamera) CAMERA_VIEW_KEY else LIBRARY_VIEW_KEY] = mode.name }
     }
 
     fun connection(): Flow<Pair<String?, String?>> = context.dataStore.data.map {

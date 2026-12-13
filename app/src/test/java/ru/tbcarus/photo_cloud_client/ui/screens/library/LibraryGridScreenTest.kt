@@ -157,6 +157,7 @@ class LibraryGridScreenTest {
         )
         viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals), mock(ServerPreferences::class.java).apply {
             org.mockito.Mockito.`when`(libraryViewMode()).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.TILES_3))
+            org.mockito.Mockito.`when`(libraryViewMode(true)).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.GALLERY))
         })
         thumbnails = LibraryThumbnails(
             context, OkHttpClient(), librarySessionFlow(baseUrlProvider, tokens), UnconfinedTestDispatcher(),
@@ -637,6 +638,79 @@ class LibraryGridScreenTest {
         assertEquals(3, repository.calls.count { it == "root" })
     }
 
+    @Test
+    fun galleryCameraDefaultAndOrdinaryPreferenceAreIndependent() {
+        open("Camera")
+        assertEquals(LibraryViewMode.GALLERY, viewModel.viewMode.value)
+        selectView("Список")
+        compose.onNodeWithContentDescription("К родительской папке").performClick()
+        compose.waitForIdle()
+        assertEquals(LibraryViewMode.TILES_3, viewModel.viewMode.value)
+        selectView("Галерея")
+        open("Camera")
+        assertEquals(LibraryViewMode.LIST, viewModel.viewMode.value)
+        selectView("Плитки 2")
+        compose.onNodeWithContentDescription("К родительской папке").performClick()
+        compose.waitForIdle()
+        assertEquals(LibraryViewMode.GALLERY, viewModel.viewMode.value)
+    }
+
+    @Test
+    fun galleryHasSquareMediaNoLabelsAndKeepsMixedContentAndActions() {
+        selectView("Галерея")
+        tile("photo.jpg").assertExists()
+        compose.onNodeWithText("photo.jpg").assertDoesNotExist()
+        menuOf("photo.jpg").assertDoesNotExist()
+        val bounds = tile("photo.jpg").fetchSemanticsNode().boundsInRoot
+        assertEquals(bounds.width, bounds.height, 1f)
+        compose.onNodeWithText("doc.pdf").assertExists()
+        compose.onNodeWithText("Alpha").assertExists()
+        compose.onNodeWithContentDescription("Видео", useUnmergedTree = true).assertExists()
+        tile("fake.jpg").assertExists()
+        compose.onNodeWithTag(FILE_ICON_TAG_PREFIX + heic.id, useUnmergedTree = true).assertExists()
+        tile("photo.jpg").performTouchInput { longClick() }
+        compose.onNodeWithText("Выбрано: 1").assertExists()
+        compose.onNodeWithContentDescription("Действия").performClick()
+        listOf("Скачать", "Поделиться", "Переименовать").forEach { compose.onNodeWithText(it).assertExists() }
+        dismissMenu()
+        tile("picture.png").performClick()
+        compose.onNodeWithText("Выбрано: 2").assertExists()
+        compose.onNodeWithContentDescription("Действия").assertDoesNotExist()
+        compose.onNodeWithText("Копировать").assertExists()
+        assertEquals(null, viewModel.viewerFileId.value)
+    }
+
+    @Test
+    fun galleryLargeCatalogLoadsLazilyAndKeepsPositionAfterViewer() {
+        selectView("Галерея")
+        open("Many")
+        assertEquals(1, repository.calls.count { it.startsWith("files:${many.id}") })
+        assertTrue(server.requestCount < 50)
+        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(40)
+        compose.waitForIdle()
+        val before = compose.onNodeWithTag(TILE_TAG_PREFIX + "n140.jpg").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag(TILE_TAG_PREFIX + "n140.jpg").performClick()
+        compose.waitForIdle()
+        assertEquals(140L, viewModel.viewerFileId.value)
+        viewModel.closeViewer()
+        compose.waitForIdle()
+        assertEquals(before, compose.onNodeWithTag(TILE_TAG_PREFIX + "n140.jpg").fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithTag(GRID_TAG).performScrollToIndex(59)
+        compose.waitForIdle()
+        assertEquals(2, repository.calls.count { it.startsWith("files:${many.id}") })
+    }
+
+    @Test
+    fun galleryReadOnlyMediaKeepsDownloadOnLongPress() {
+        selectView("Галерея")
+        open("AutoUploads")
+        open("Phone")
+        tile("synced.jpg").performTouchInput { longClick() }
+        compose.onNodeWithText("Скачать").assertExists()
+        compose.onNodeWithText("Выбрано", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Удалить").assertDoesNotExist()
+    }
+
     private fun image(id: Long, name: String, mime: String) =
         FileItemDto(id = id, originalFilename = name, mimeType = mime, checksum = "c$id", fileType = "IMAGE")
 
@@ -685,6 +759,7 @@ class PopupWindowResources : org.robolectric.shadows.ShadowResources() {
     @org.robolectric.annotation.Implementation
     protected fun getString(id: Int): String =
         if (id == androidx.compose.ui.R.string.default_popup_window_title) "Всплывающее окно"
+        else if (id == androidx.compose.material3.R.string.m3c_dialog) "Диалог"
         else org.robolectric.util.reflector.Reflector.reflector(DirectResources::class.java, resources).getString(id)
 
     @org.robolectric.util.reflector.ForType(android.content.res.Resources::class)
