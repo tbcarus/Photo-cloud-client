@@ -22,12 +22,12 @@ fun BottomNavigationBar(
     val currentRoute = currentBackStackEntry?.destination?.route
 
     NavigationBar(
-        containerColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.surface else Color(0xFF008AFF),
-        contentColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.onSurface else Color.White
+        containerColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.surface else Color(0xFF008AFF),
+        contentColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.onSurface else Color.White
     ) {
         items.forEach { item ->
             NavigationBarItem(
-                selected = currentRoute == item.route,
+                selected = currentRoute == item.route || (item.route == Routes.Files && Routes.isActivity(currentRoute)),
                 onClick = {
                     if (currentRoute != item.route) navController.navigateToTab(item.route)
                 },
@@ -42,6 +42,7 @@ fun NavHostController.navigateToTab(route: String) {
     navigate(route) {
         popUpTo(graph.startDestinationId) { saveState = true }
         launchSingleTop = true
-        restoreState = true
+        // Вкладка и индикатор backup всегда открывают сводку, а не сохранённые подробности.
+        restoreState = route != Routes.Files
     }
 }

@@ -33,6 +33,7 @@ data class PickedFolder(val uri: Uri, val localName: String, val serverName: Str
 data class FolderBackupUiState(
     /** null — нет входа или адреса Server: источники не показываются и не подключаются. */
     val account: BackupAccount? = null,
+    val loaded: Boolean = false,
     val sources: List<BackupSource> = emptyList(),
     /** Сводка файлов по ID источника; источника без файлов в ней нет. */
     val counters: Map<Long, SourceFileCounters> = emptyMap(),
@@ -68,8 +69,8 @@ class FolderBackupViewModel @Inject constructor(
                 .collect { (account, sources) ->
                     val changed = account != _uiState.value.account
                     _uiState.update {
-                        if (changed) FolderBackupUiState(account = account, sources = sources, counters = it.counters)
-                        else it.copy(sources = sources)
+                        if (changed) FolderBackupUiState(account = account, sources = sources, counters = it.counters, loaded = true)
+                        else it.copy(sources = sources, loaded = true)
                     }
                     if (changed && account != null) repository.refreshAccess(account)
                 }

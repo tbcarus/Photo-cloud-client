@@ -54,7 +54,7 @@ class FilesViewModel @Inject constructor(
         // Проверка живёт в Room и WorkManager: закрытие экрана её не останавливает, повторное открытие — показывает.
         viewModelScope.launch {
             cameraCheck.observe().collect { check ->
-                _uiState.update { it.copy(cameraCheck = check) }
+                _uiState.update { it.copy(cameraCheck = check, cameraCheckLoaded = true) }
             }
         }
     }

@@ -95,7 +95,7 @@ private fun MainContent(
         onDispose { view.keepScreenOn = false }
     }
 
-    if (currentRoute == Routes.Library) {
+    if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) {
         DisposableEffect(view) {
             val window = (view.context as? Activity)?.window
             val controller = window?.let { WindowCompat.getInsetsController(it, view) }
@@ -134,14 +134,20 @@ private fun MainContent(
         navController.navigateToTab(Routes.Library)
     }
 
-    MaterialTheme(colorScheme = if (currentRoute == Routes.Library) FilesColorScheme else MaterialTheme.colorScheme) {
+    MaterialTheme(colorScheme = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) FilesColorScheme else MaterialTheme.colorScheme) {
         Box {
             Scaffold(
                 topBar = {
                     if (currentRoute != Routes.Library) TopAppBar(
-                        title = { Text("Photo Cloud") },
+                        title = { Text(when (currentRoute) {
+                            Routes.Files -> "Активность"
+                            Routes.CameraActivity -> "Камера"
+                            Routes.FolderActivity -> "Папки"
+                            Routes.TransferActivity -> "Передачи"
+                            else -> "Photo Cloud"
+                        }) },
                         navigationIcon = {
-                            if (currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) &&
+                            if ((currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) || currentRoute in Routes.activityDetails) &&
                                 currentRoute != startDestination) {
                                 TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
                             }
@@ -158,8 +164,8 @@ private fun MainContent(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.surface else Color(0xFFFF8A00),
-                            titleContentColor = if (currentRoute == Routes.Library) MaterialTheme.colorScheme.onSurface else Color.White
+                            containerColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.surface else Color(0xFFFF8A00),
+                            titleContentColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.onSurface else Color.White
                         )
                     )
                 },

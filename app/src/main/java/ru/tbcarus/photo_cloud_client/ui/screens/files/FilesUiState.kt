@@ -14,6 +14,7 @@ data class FilesUiState(
     val retryMessage: RetryMessage? = null,
     /** Ручная сверка Camera из Room; null — проверки нет. */
     val cameraCheck: CameraCheckView? = null,
+    val cameraCheckLoaded: Boolean = false,
     /** Действие над проверкой выполняется: кнопки карточки неактивны. */
     val checkBusy: Boolean = false,
     /** Итог последнего действия над проверкой; null — сообщения нет. */

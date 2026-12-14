@@ -20,6 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import ru.tbcarus.photo_cloud_client.ui.components.BottomNavigationBar
 import ru.tbcarus.photo_cloud_client.ui.components.bottomNavItems
+import ru.tbcarus.photo_cloud_client.ui.components.navigateToTab
 import ru.tbcarus.photo_cloud_client.ui.screens.library.ComposeTestSetup
 import ru.tbcarus.photo_cloud_client.utils.Routes
 
@@ -28,6 +29,29 @@ import ru.tbcarus.photo_cloud_client.utils.Routes
 class NavigationTabsTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val rules: RuleChain = RuleChain.outerRule(ComposeTestSetup()).around(compose)
+    @Test fun activityDetailsReturnToSummaryAndTabDoesNotRestoreDetails() {
+        lateinit var nav: NavHostController
+        compose.setContent {
+            nav = rememberNavController()
+            NavHost(nav, startDestination = Routes.Library) {
+                (listOf(Routes.Library, Routes.Files) + Routes.activityDetails).forEach { route ->
+                    composable(route) { Text(route) }
+                }
+            }
+        }
+        compose.runOnIdle { nav.navigateToTab(Routes.Files) }
+        for (route in Routes.activityDetails) {
+            compose.runOnIdle { nav.navigate(route) }
+            compose.runOnIdle {
+                assertTrue(nav.popBackStack())
+                assertEquals(Routes.Files, nav.currentDestination?.route)
+                nav.navigate(route)
+                nav.navigateToTab(Routes.Library)
+                nav.navigateToTab(Routes.Files)
+            }
+            compose.runOnIdle { assertEquals(Routes.Files, nav.currentDestination?.route) }
+        }
+    }
     @Test fun switchingTabsDoesNotAccumulateBackStack() {
         lateinit var nav: NavHostController
         compose.setContent {

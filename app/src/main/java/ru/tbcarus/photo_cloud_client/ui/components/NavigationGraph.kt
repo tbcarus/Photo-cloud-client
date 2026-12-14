@@ -1,5 +1,18 @@
 package ru.tbcarus.photo_cloud_client.ui.components
 
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import ru.tbcarus.photo_cloud_client.ui.screens.activity.ActivityScreen
+import ru.tbcarus.photo_cloud_client.ui.screens.library.ManualUploadPanel
+import ru.tbcarus.photo_cloud_client.ui.screens.library.TransferPanel
+import ru.tbcarus.photo_cloud_client.transfer.TransferState
+import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupSection
+import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupViewModel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,7 +68,33 @@ fun NavigationGraph(
         }
         composable(Routes.Files) {
             val viewModel: FilesViewModel = hiltViewModel()
+            val folders: FolderBackupViewModel = hiltViewModel()
+            ActivityScreen(viewModel, folders, libraryViewModel,
+                onCamera = { navController.navigate(Routes.CameraActivity) },
+                onFolders = { navController.navigate(Routes.FolderActivity) },
+                onTransfers = { navController.navigate(Routes.TransferActivity) })
+        }
+        composable(Routes.CameraActivity) {
+            val viewModel: FilesViewModel = hiltViewModel()
             FilesScreen(viewModel = viewModel, onOpenSettings = { navController.navigateToTab(Routes.Settings) })
+        }
+        composable(Routes.FolderActivity) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                FolderBackupSection()
+            }
+        }
+        composable(Routes.TransferActivity) {
+            val jobs by libraryViewModel.manualUploads.collectAsState()
+            val transfer by libraryViewModel.transferState.collectAsState()
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                if (jobs.isEmpty() && transfer == TransferState.Idle) Text("Нет текущих передач")
+                TransferPanel(transfer, libraryViewModel::cancelTransfer, libraryViewModel::dismissTransfer)
+                if (transfer is TransferState.AwaitingDestination) {
+                    TextButton(onClick = { navController.navigateToTab(Routes.Library) }) { Text("Выбрать место сохранения") }
+                }
+                ManualUploadPanel(jobs, libraryViewModel::cancelManualUpload,
+                    libraryViewModel::retryManualUpload, libraryViewModel::dismissManualUpload)
+            }
         }
         composable(Routes.Notifications) {
             NotificationsScreen(
