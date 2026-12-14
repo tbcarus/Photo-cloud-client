@@ -2,6 +2,7 @@ package ru.tbcarus.photo_cloud_client.ui.screens.library
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
 import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -157,13 +158,10 @@ fun LibraryScreen(
     onOpenActivity: (() -> Unit)? = null
 ) {
     MaterialTheme(colorScheme = FilesColorScheme) {
-        var phone by remember { mutableStateOf(false) }
+        var phone by rememberSaveable { mutableStateOf(false) }
         val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         Column {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = { phone = false }) { Text(if (!phone) "● В облаке" else "В облаке") }
-                TextButton(onClick = { phone = true }) { Text(if (phone) "● На телефоне" else "На телефоне") }
-            }
+            LibrarySections(phone) { phone = it }
             saved.SaveableStateProvider(phone) {
                 if (phone) PhoneScreen() else
                     LibraryContent(viewModel, onOpenNetwork, onOpenLogin, thumbnails, backupState, onOpenActivity)
@@ -981,8 +979,16 @@ internal fun GalleryTile(
             tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
                 .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp)).size(20.dp))
         if (selected == true) Box(Modifier.fillMaxSize().border(3.dp, MaterialTheme.colorScheme.primary))
-        if (selected != null) Checkbox(checked = selected, onCheckedChange = { onClick?.invoke() },
-            modifier = Modifier.align(Alignment.TopStart).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)))
+        if (selected != null) Box(Modifier.align(Alignment.TopStart).size(48.dp)
+            .toggleable(value = selected, role = androidx.compose.ui.semantics.Role.Checkbox,
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null,
+                onValueChange = { onClick?.invoke() })
+            .semantics { contentDescription = if (selected) "Снять выделение: $name" else "Выбрать: $name" }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(24.dp).background(if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.6f), androidx.compose.foundation.shape.CircleShape)
+                .border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
+                if (selected) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+        }
     }
     if (showActions) AlertDialog(
         onDismissRequest = { showActions = false },
@@ -1006,7 +1012,7 @@ internal fun GalleryTile(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryTile(
+internal fun LibraryTile(
     gallery: Boolean = false,
     media: Boolean = false,
     video: Boolean = false,
@@ -1015,6 +1021,7 @@ private fun LibraryTile(
     selected: Boolean?,
     onClick: (() -> Unit)?,
     onLongClick: (() -> Unit)?,
+    subtitle: String? = null,
     preview: @Composable () -> Unit
 ) {
     if (gallery) {
@@ -1072,6 +1079,8 @@ private fun LibraryTile(
                 modifier = Modifier.weight(1f)
             )
         }
+        subtitle?.let { Text(it, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -1090,6 +1099,15 @@ private fun FolderRow(
     onLongClick: (() -> Unit)?,
     subtitle: String? = folderSubtitle(folder)
 ) {
+    FolderItemRow(folder.name, actions, blocked, selected, onClick, onLongClick, subtitle) { FolderIcon(folderKind(folder)) }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun FolderItemRow(
+    name: String, actions: List<RowAction>, blocked: String?, selected: Boolean?,
+    onClick: () -> Unit, onLongClick: (() -> Unit)?, subtitle: String?, preview: @Composable () -> Unit
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -1100,7 +1118,7 @@ private fun FolderRow(
             .alpha(if (blocked == null) 1f else DISABLED_ALPHA)
             .padding(vertical = 4.dp)
     ) {
-        Box(Modifier.width(THUMBNAIL_SIZE), contentAlignment = Alignment.Center) { FolderIcon(folderKind(folder)) }
+        Box(Modifier.width(THUMBNAIL_SIZE), contentAlignment = Alignment.Center) { preview() }
         Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier
@@ -1108,7 +1126,7 @@ private fun FolderRow(
                 .padding(vertical = 8.dp)
         ) {
             Text(
-                text = folder.name,
+                text = name,
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,7 +50,15 @@ fun PhoneScreen(viewModel: PhoneViewModel = androidx.hilt.navigation.compose.hil
     var viewer by remember { mutableStateOf<PhoneMedia?>(null) }
     val grid = rememberLazyGridState()
     val upload by viewModel.state.collectAsState()
-    LaunchedEffect(upload.message) { if (upload.message != null) selected = arrayListOf() }
+    val mode by viewModel.folderViewMode.collectAsState(initial = LibraryViewMode.DEFAULT)
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(upload.message) {
+        upload.message?.let {
+            selected = arrayListOf()
+            try { snackbar.showSnackbar(it, duration = SnackbarDuration.Short) }
+            finally { viewModel.consumeMessage() }
+        }
+    }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { revision++ }
     var asked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -79,57 +90,81 @@ fun PhoneScreen(viewModel: PhoneViewModel = androidx.hilt.navigation.compose.hil
     BackHandler(folder != null || selected.isNotEmpty()) {
         if (selected.isNotEmpty()) selected = arrayListOf() else folder = null
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (folder != null) IconButton(onClick = { folder = null; selected = arrayListOf() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-            Text(folder?.trimEnd('/')?.substringAfterLast('/') ?: "Медиапапки", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            IconButton(onClick = { revision++ }) { Icon(Icons.Default.Refresh, "Обновить") }
-        }
-        if (!full) {
-            Text("Доступ ограничен: показаны только доступные фото и видео.", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { permissions.launch(phonePermissions()) }) { Text("Настроить доступ") }
-            TextButton(onClick = {
-                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    android.net.Uri.parse("package:${context.packageName}")))
-            }) { Text("Разрешения в настройках Android") }
-        }
-        TextButton(onClick = { picker.launch(arrayOf("image/*", "video/*")) }) { Text("Выбрать через системный диалог") }
-        if (selected.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Выбрано: ${selected.size}", Modifier.weight(1f))
-            TextButton(onClick = { selected = arrayListOf() }) { Text("Снять") }
-            Button(onClick = { viewModel.begin(selected.map(android.net.Uri::parse)) }) { Text("Загрузить в облако") }
-        }
-        upload.message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-        error?.let { Text(it) }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (!loading && (if (folder == null) media.isEmpty() else files.isEmpty())) Text("Нет доступных фото и видео")
-        if (folder == null) {
-            LazyColumn {
-                items(folders.entries.toList(), key = { it.key }) { (path, content) ->
-                    Surface(onClick = { folder = path; selected = arrayListOf() }, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            PhoneThumbnail(content.first(), Modifier.size(56.dp))
-                            Column(Modifier.padding(start = 12.dp)) {
-                                Text(path.trimEnd('/').substringAfterLast('/'))
-                                Text("${content.size} • $path", style = MaterialTheme.typography.bodySmall)
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (folder != null) IconButton(onClick = { folder = null; selected = arrayListOf() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+                Text(folder?.let { phoneFolderName(it, folders.keys.map { path -> path.substringBefore('/') }) } ?: "Медиапапки", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                IconButton(onClick = { picker.launch(arrayOf("image/*", "video/*")) }) { Icon(Icons.Default.FolderOpen, "Выбрать файлы через системный диалог") }
+                if (folder == null) {
+                    var views by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { views = true }) {
+                            Icon(if (mode == LibraryViewMode.LIST) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView, "Представление медиапапок")
+                        }
+                        DropdownMenu(expanded = views, onDismissRequest = { views = false }) {
+                            listOf(LibraryViewMode.LIST to "Список", LibraryViewMode.TILES_2 to "Плитки 2", LibraryViewMode.TILES_3 to "Плитки 3").forEach { (value, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = { views = false; viewModel.selectFolderView(value) },
+                                    trailingIcon = { if (mode == value) Icon(Icons.Default.Check, "Выбрано") })
                             }
                         }
                     }
                 }
+                IconButton(onClick = { revision++ }) { Icon(Icons.Default.Refresh, "Обновить") }
             }
-        } else {
-            LazyVerticalGrid(columns = GridCells.Fixed(4), state = grid, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                items(files, key = { it.uri.toString() }) { file ->
-                    val uri = file.uri.toString()
-                    fun toggle() { selected = ArrayList(if (uri in selected) selected - uri else selected + uri) }
-                    GalleryTile(name = file.name, media = true, video = file.video, actions = emptyList(),
-                        selected = if (selected.isEmpty()) null else uri in selected,
-                        onClick = { if (selected.isEmpty()) viewer = file else toggle() }, onLongClick = { toggle() }) {
-                        PhoneThumbnail(file, Modifier.fillMaxSize())
+            if (!full) {
+                Text("Доступ ограничен: показаны только доступные фото и видео.", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { permissions.launch(phonePermissions()) }) { Text("Настроить доступ") }
+                TextButton(onClick = {
+                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${context.packageName}")))
+                }) { Text("Разрешения в настройках Android") }
+            }
+            if (selected.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Выбрано: ${selected.size}", Modifier.weight(1f))
+                TextButton(onClick = { selected = arrayListOf() }) { Text("Снять") }
+                Button(onClick = { viewModel.begin(selected.map(android.net.Uri::parse)) }) { Text("Загрузить в облако") }
+            }
+            error?.let { Text(it) }
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!loading && (if (folder == null) media.isEmpty() else files.isEmpty())) Text("Нет доступных фото и видео")
+            if (folder == null) {
+                val entries = folders.entries.toList()
+                val volumes = folders.keys.map { it.substringBefore('/') }
+                if (mode == LibraryViewMode.LIST) LazyColumn(Modifier.testTag("phone-folders-list")) {
+                    items(entries, key = { it.key }) { (path, content) ->
+                        FolderItemRow(phoneFolderName(path, volumes), emptyList(), null, null,
+                            { folder = path; selected = arrayListOf() }, null,
+                            "${phoneFileCount(content.size)} • ${phoneFolderPath(path, folders.keys)}") {
+                            PhoneThumbnail(content.first(), Modifier.size(48.dp), folderCover = true)
+                        }
+                    }
+                } else LazyVerticalGrid(columns = GridCells.Fixed(mode.columns), modifier = Modifier.testTag("phone-folders-${mode.columns}"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(entries, key = { it.key }) { (path, content) ->
+                        LibraryTile(name = phoneFolderName(path, volumes), actions = emptyList(), selected = null,
+                            onClick = { folder = path; selected = arrayListOf() }, onLongClick = null,
+                            subtitle = "${phoneFileCount(content.size)}\n${phoneFolderPath(path, folders.keys)}") {
+                            PhoneThumbnail(content.first(), Modifier.fillMaxSize(), folderCover = true)
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(columns = GridCells.Fixed(4), state = grid, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    items(files, key = { it.uri.toString() }) { file ->
+                        val uri = file.uri.toString()
+                        fun toggle() { selected = ArrayList(if (uri in selected) selected - uri else selected + uri) }
+                        GalleryTile(name = file.name, media = true, video = file.video, actions = emptyList(),
+                            selected = if (selected.isEmpty()) null else uri in selected,
+                            onClick = { if (selected.isEmpty()) viewer = file else toggle() }, onLongClick = { toggle() }) {
+                            PhoneThumbnail(file, Modifier.fillMaxSize())
+                        }
                     }
                 }
             }
         }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp).testTag("phone-snackbar"))
     }
     PhoneUploadDialog(viewModel)
     viewer?.let { file ->
@@ -168,7 +203,7 @@ private fun LocalImage(file: PhoneMedia) {
 }
 
 @Composable
-private fun PhoneThumbnail(file: PhoneMedia, modifier: Modifier) {
+private fun PhoneThumbnail(file: PhoneMedia, modifier: Modifier, folderCover: Boolean = false) {
     val resolver = LocalContext.current.contentResolver
     val bitmap by produceState<Bitmap?>(null, file.uri) {
         value = withContext(Dispatchers.IO) { try { resolver.loadThumbnail(file.uri, Size(256, 256), null) } catch (_: Exception) { null } }
@@ -176,7 +211,8 @@ private fun PhoneThumbnail(file: PhoneMedia, modifier: Modifier) {
     Box(modifier, contentAlignment = Alignment.Center) {
         val image = bitmap
         if (image != null) Image(image.asImageBitmap(), file.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Icon(if (file.video) Icons.Default.Movie else Icons.Default.Image, file.name)
+        else Icon(if (folderCover) Icons.Default.Folder else if (file.video) Icons.Default.Movie else Icons.Default.Image,
+            if (folderCover) "Папка без обложки" else file.name, modifier = Modifier.size(if (folderCover) 40.dp else 24.dp), tint = MaterialTheme.colorScheme.primary)
     }
 }
 

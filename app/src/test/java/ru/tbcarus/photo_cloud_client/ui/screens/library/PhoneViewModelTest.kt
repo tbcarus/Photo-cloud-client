@@ -53,7 +53,9 @@ class PhoneViewModelTest {
         vm.begin(uris)
         assertEquals(listOf(root, child), ready(vm).path)
         vm.confirm()
-        assertEquals("Добавлено в очередь: 1", ready(vm).message)
+        assertEquals("Добавлено в очередь: 1 файл", ready(vm).message)
+        vm.consumeMessage()
+        assertNull(vm.state.value.message)
         verify(queue).enqueue(UploadDestination(2, false), uris, account)
     }
 

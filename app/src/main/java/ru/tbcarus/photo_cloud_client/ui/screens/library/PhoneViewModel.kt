@@ -35,6 +35,12 @@ class PhoneViewModel @Inject constructor(
 ) : ViewModel() {
     private val mutable = MutableStateFlow(PhoneUploadState())
     val state = mutable.asStateFlow()
+    val folderViewMode = preferences.phoneFolderViewMode()
+    fun selectFolderView(mode: ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode) {
+        viewModelScope.launch { preferences.savePhoneFolderViewMode(mode) }
+    }
+
+    fun consumeMessage() { mutable.value = mutable.value.copy(message = null) }
     private var account: ru.tbcarus.photo_cloud_client.backup.BackupAccount? = null
 
     fun begin(uris: List<Uri>) {
@@ -99,7 +105,7 @@ class PhoneViewModel @Inject constructor(
                 check(accounts.current() == owner) { "Аккаунт изменился" }
                 preferences.saveManualDestination(owner.serverUrl, owner.accountId, current.path.map { it.id })
                 queue.enqueue(UploadDestination(parent.id, parent.isRoot), current.uris, owner)
-                mutable.value = PhoneUploadState(message = "Добавлено в очередь: ${current.uris.size}")
+                mutable.value = PhoneUploadState(message = "Добавлено в очередь: ${phoneFileCount(current.uris.size)}")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { mutable.value = mutable.value.copy(busy = false, error = e.message) }
         }

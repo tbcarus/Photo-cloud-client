@@ -44,6 +44,17 @@ class ServerPreferences @Inject constructor(
     private val LIBRARY_VIEW_KEY = stringPreferencesKey("library_view_mode")
 
     private val CAMERA_VIEW_KEY = stringPreferencesKey("camera_view_mode")
+    private val PHONE_FOLDER_VIEW_KEY = stringPreferencesKey("phone_folder_view_mode")
+
+    fun phoneFolderViewMode(): Flow<LibraryViewMode> = context.dataStore.data.map { saved ->
+        LibraryViewMode.entries.firstOrNull { it != LibraryViewMode.GALLERY && it.name == saved[PHONE_FOLDER_VIEW_KEY] }
+            ?: LibraryViewMode.DEFAULT
+    }
+
+    suspend fun savePhoneFolderViewMode(mode: LibraryViewMode) {
+        require(mode != LibraryViewMode.GALLERY)
+        context.dataStore.edit { it[PHONE_FOLDER_VIEW_KEY] = mode.name }
+    }
 
     private fun uploadKey(server: String, account: String) = stringPreferencesKey("manual_destination:$server:$account")
 

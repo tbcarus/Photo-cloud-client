@@ -39,7 +39,7 @@ class PhoneAppearanceTest {
         compose.waitForIdle()
         instrumentation.waitForIdleSync()
         android.os.SystemClock.sleep(500)
-        val directory = File(context.getExternalFilesDir(null), "ui04").apply { mkdirs() }
+        val directory = File(context.getExternalFilesDir(null), "ui041").apply { mkdirs() }
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         try { File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } }
         finally { bitmap.recycle() }
@@ -52,6 +52,7 @@ class PhoneAppearanceTest {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.RELATIVE_PATH, path)
+            put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
         val bitmap = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
@@ -60,6 +61,7 @@ class PhoneAppearanceTest {
         canvas.drawCircle(320f, 200f, 110f, Paint().apply { this.color = Color.WHITE })
         resolver.openOutputStream(uri)!!.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
         bitmap.recycle()
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
         return uri
     }
 
@@ -107,7 +109,7 @@ class PhoneAppearanceTest {
             waitFor(hasTestTag("library-grid"))
             compose.onNodeWithText("На телефоне").performClick()
             waitFor(hasText("Доступ ограничен: показаны только доступные фото и видео."))
-            compose.onNodeWithText("Выбрать через системный диалог").assertExists()
+            compose.onNodeWithContentDescription("Выбрать файлы через системный диалог").assertExists()
             compose.onNodeWithText("Разрешения в настройках Android").assertExists()
             compose.onNodeWithText("В облаке").performClick()
             waitFor(hasTestTag("library-grid"))
@@ -119,7 +121,9 @@ class PhoneAppearanceTest {
         require(port.toInt() in 1024..65535 && port != "8080")
         seedPhoto("Pictures/UI04/", "Blue.jpg", Color.rgb(45, 114, 180))
         seedPhoto("Pictures/UI04/", "Green.jpg", Color.rgb(40, 145, 95))
-        seedPhoto("DCIM/UI04/", "Orange.jpg", Color.rgb(215, 125, 45))
+        seedPhoto("Pictures/UI04/", "Light.jpg", Color.WHITE)
+        val orange = seedPhoto("DCIM/UI04/", "Orange.jpg", Color.rgb(215, 125, 45))
+        context.contentResolver.loadThumbnail(orange, android.util.Size(256, 256), null).recycle()
         for (permission in listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
         }
@@ -128,6 +132,9 @@ class PhoneAppearanceTest {
             preferences.saveConnection("10.0.2.2", port)
             preferences.saveManualDestination("http://10.0.2.2:$port/", "ui03a@example.test", emptyList())
         }
+        runBlocking { ServerPreferences(context).savePhoneFolderViewMode(ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode.TILES_3) }
+        val broken = seedPhoto("Pictures/NoCover/", "Unavailable.jpg", Color.GRAY)
+        context.contentResolver.openOutputStream(broken, "wt")!!.use { it.write(byteArrayOf(1, 2, 3)) }
         val started = System.currentTimeMillis()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasText("Email") or hasTestTag("library-grid"))
@@ -137,10 +144,44 @@ class PhoneAppearanceTest {
                 compose.onNodeWithText("Login").performClick()
             }
             waitFor(hasTestTag("library-grid"))
+            screenshot("00-cloud")
             compose.onNodeWithText("На телефоне").performClick()
-            waitFor(hasText("external_primary/Pictures/UI04/", substring = true))
+            waitFor(hasText("Pictures/UI04", substring = true))
+            compose.onNodeWithTag("phone-folders-3").assertExists()
+            waitFor(hasContentDescription("Папка без обложки") and hasAnyAncestor(hasTestTag("tile-NoCover")))
+            waitFor(hasContentDescription("Orange.jpg"))
+            compose.onNodeWithText("DCIM/UI04", substring = true).assertExists()
+            compose.onAllNodes(hasText("external_primary", substring = true)).assertCountEquals(0)
             screenshot("01-folders")
-            compose.onNodeWithText("external_primary/Pictures/UI04/", substring = true).performClick()
+            compose.onNodeWithContentDescription("Представление медиапапок").performClick()
+            compose.onNodeWithText("Плитки 2").performClick()
+            waitFor(hasTestTag("phone-folders-2"))
+            compose.onNodeWithContentDescription("Представление медиапапок").performClick()
+            compose.onNodeWithText("Список").performClick()
+            waitFor(hasTestTag("phone-folders-list"))
+            screenshot("01b-list")
+            scenario.recreate()
+            waitFor(hasTestTag("phone-folders-list"))
+            compose.onNodeWithContentDescription("Выбрать файлы через системный диалог").performClick()
+            compose.waitUntil(30_000) {
+                instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true
+            }
+            var document: android.view.accessibility.AccessibilityNodeInfo? = null
+            compose.waitUntil(30_000) {
+                document = instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Blue.jpg")
+                    ?.firstOrNull { it.text?.toString() == "Blue.jpg" }
+                document != null
+            }
+            var target = requireNotNull(document)
+            while (!target.isClickable) target = requireNotNull(target.parent)
+            org.junit.Assert.assertTrue(target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            compose.waitUntil(30_000) {
+                compose.onAllNodes(hasText("Загрузить сюда") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Отмена").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodes(hasText("Загрузить сюда")).fetchSemanticsNodes().isEmpty() }
+            waitFor(hasTestTag("phone-folders-list"))
+            compose.onNodeWithText("Pictures/UI04", substring = true).performClick()
             waitFor(hasTestTag("tile-Blue.jpg"))
             screenshot("02-gallery")
             compose.onNodeWithTag("tile-Blue.jpg").performClick()
@@ -150,10 +191,18 @@ class PhoneAppearanceTest {
             waitFor(hasContentDescription("Закрыть"))
             compose.onNodeWithContentDescription("Закрыть").performClick()
             compose.onNodeWithTag("tile-Blue.jpg").performTouchInput { longClick() }
+            compose.onNodeWithText("Выбрано: 1").assertExists()
             compose.onNodeWithTag("tile-Green.jpg").performClick()
             compose.onNodeWithTag("tile-Clip.mp4").performClick()
             compose.onNodeWithText("Выбрано: 3").assertExists()
+            compose.onNodeWithContentDescription("Снять выделение: Blue.jpg").performClick()
+            compose.onNodeWithText("Выбрано: 2").assertExists()
+            compose.onNodeWithContentDescription("Выбрать: Blue.jpg").performClick()
+            compose.onNodeWithText("Выбрано: 3").assertExists()
+            compose.onNodeWithTag("tile-Light.jpg").performClick()
+            compose.onNodeWithText("Выбрано: 4").assertExists()
             screenshot("03-selection")
+            compose.onNodeWithTag("tile-Light.jpg").performClick()
             compose.onNodeWithText("В облаке").performClick()
             waitFor(hasTestTag("library-grid"))
             compose.onNodeWithText("На телефоне").performClick()
@@ -164,8 +213,11 @@ class PhoneAppearanceTest {
             compose.waitUntil(30_000) { compose.onAllNodes(hasText("В облаке / Документы")).fetchSemanticsNodes().isNotEmpty() }
             screenshot("04-destination")
             compose.onNodeWithText("Загрузить сюда").performClick()
-            waitFor(hasText("Добавлено в очередь: 3"))
+            waitFor(hasText("Добавлено в очередь: 3 файла"))
             screenshot("05-queued")
+            val galleryWithSnackbar = compose.onNodeWithTag("tile-Blue.jpg").fetchSemanticsNode().boundsInRoot
+            compose.waitUntil(15_000) { compose.onAllNodes(hasText("Добавлено в очередь: 3 файла")).fetchSemanticsNodes().isEmpty() }
+            assertEquals(galleryWithSnackbar, compose.onNodeWithTag("tile-Blue.jpg").fetchSemanticsNode().boundsInRoot)
             compose.onNodeWithTag("tile-Blue.jpg").performTouchInput { longClick() }
             compose.onNodeWithText("Загрузить в облако").performClick()
             waitFor(hasText("В облаке / Документы"))
@@ -179,6 +231,18 @@ class PhoneAppearanceTest {
                 }.filter { it.createdAt >= started }
                 assertEquals(jobs.toString(), listOf("COMPLETED", "COMPLETED", "COMPLETED"), jobs.map { it.status })
             }
+        }
+    }
+
+    /** Запускать после основного сценария и принудительного завершения приложения на тестовом AVD. */
+    @Test fun folderModeSurvivesProcessRestart() {
+        require(InstrumentationRegistry.getArguments().getString("restartPhase") == "true")
+        assertEquals(ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode.LIST,
+            runBlocking { ServerPreferences(context).phoneFolderViewMode().first() })
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasTestTag("library-grid"))
+            compose.onNodeWithText("На телефоне").performClick()
+            waitFor(hasTestTag("phone-folders-list"))
         }
     }
 }
