@@ -143,6 +143,41 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun backupSourceOpensByIdWithRealBreadcrumbsAndManagedMetadata() {
+        val auto = FolderDto(7, root.id, "AutoUploads", "AUTO_UPLOADS")
+        val destination = FolderDto(8, auto.id, "Новое имя", "USER", backupSource = "uuid")
+        repository.setChildren(root, auto)
+        repository.setChildren(auto, destination)
+        createViewModel()
+        viewModel.openBackupSource(backupSourceTarget())
+        assertEquals(LibraryStatus.Content, state.status)
+        assertEquals(listOf(root, auto, destination), state.path)
+        assertTrue(state.currentFolder!!.isActiveBackupSource)
+        assertTrue(repository.calls.none { it.startsWith("create:") })
+        viewModel.navigateUp()
+        assertEquals(auto.id, state.currentFolder!!.id)
+    }
+
+    @Test
+    fun backupSourceHandlesMissingDestinationNetworkAndWrongAccount() {
+        val auto = FolderDto(7, root.id, "AutoUploads", "AUTO_UPLOADS")
+        repository.setChildren(root, auto)
+        createViewModel()
+        viewModel.openBackupSource(backupSourceTarget())
+        assertEquals(root.id, state.currentFolder!!.id)
+        assertNotNull(state.notice)
+        repository.fail("root", LibraryResult.NetworkError("offline"))
+        viewModel.openBackupSource(backupSourceTarget())
+        assertTrue(state.status is LibraryStatus.Error)
+        repository.calls.clear()
+        viewModel.openBackupSource(backupSourceTarget().copy(accountId = "someoneElse"))
+        assertTrue(repository.calls.isEmpty())
+    }
+
+    private fun backupSourceTarget() = BackupSource(99, "uuid", "content://fixture/tree/original", "Папка", "Старое имя",
+        8, SERVER_A, "alice", RegistrationState.ACTIVE, null, SourceAccess.AVAILABLE, 1)
+
+    @Test
     fun firstOpenLoadsRootContent() {
         repository.setChildren(root, alpha)
         repository.setFiles(root, 0, page(listOf(file(10))))

@@ -148,13 +148,14 @@ private fun MainContent(
                             Routes.CameraActivity -> "Камера"
                             Routes.CameraAllFiles -> "Все файлы"
                             Routes.FolderActivity -> "Папки"
+                            Routes.FolderDetails -> "Подробности папки"
                             Routes.TransferActivity -> "Передачи"
                             else -> "Photo Cloud"
                         }) },
                         navigationIcon = {
                             if ((currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) || currentRoute in Routes.activityDetails) &&
                                 currentRoute != startDestination) {
-                                if (currentRoute == Routes.CameraActivity || currentRoute == Routes.CameraAllFiles) {
+                                if (currentRoute in listOf(Routes.CameraActivity, Routes.CameraAllFiles, Routes.FolderActivity, Routes.FolderDetails)) {
                                     IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
                                 } else {
                                     TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }

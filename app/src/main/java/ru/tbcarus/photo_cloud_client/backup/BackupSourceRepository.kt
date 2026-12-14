@@ -168,6 +168,23 @@ class BackupSourceRepository @Inject constructor(
         }
     }
 
+    /** Восстанавливаем разрешение только прежнему дереву: очередь и идентичность источника не меняются. */
+    suspend fun restoreAccess(id: Long, uri: Uri): SourceActionResult = mutex.withLock {
+        val source = dao.get(id) ?: return SourceActionResult.NotConnected("Источник больше недоступен")
+        if (accounts.current() != source.account) return SourceActionResult.NotConnected(OTHER_ACCOUNT)
+        if (source.registrationState != RegistrationState.ACTIVE) return SourceActionResult.NotConnected(REMOTE_DISABLED)
+        if (uri != Uri.parse(source.treeUri)) {
+            return SourceActionResult.NotConnected("Выберите исходную папку «${source.localName}». Другая папка не заменит этот источник.")
+        }
+        withContext(Dispatchers.IO) {
+            if (!access.persist(uri)) return@withContext SourceActionResult.NotConnected(ACCESS_NOT_SAVED)
+            val current = access.check(uri)
+            dao.updateAccess(id, current)
+            if (current == SourceAccess.AVAILABLE) SourceActionResult.Done
+            else SourceActionResult.NotConnected("Доступ сохранён, но папка пока недоступна. Проверьте подключение хранилища.")
+        }
+    }
+
     private suspend fun register(id: Long): SourceActionResult = mutex.withLock {
         val source = dao.get(id) ?: return SourceActionResult.Done
         if (source.registrationState == RegistrationState.ACTIVE) return SourceActionResult.Done

@@ -252,6 +252,27 @@ class FolderBackupViewModelTest {
         }
     }
 
+    @Test
+    fun selectedDetailsObserveFilesAndReasonChangesWithoutCounterChanges() = runBlocking {
+        val source = connectActive()
+        val treeDao = db.backupTreeDao()
+        val folderId = treeDao.insertFolder(ru.tbcarus.photo_cloud_client.backup.BackupFolder(
+            sourceId = source.id, parentId = null, name = "Documents", relativePath = "", documentId = "hidden",
+            serverFolderId = 100, problem = null, seenGeneration = 1, listedGeneration = 1))
+        val file = ru.tbcarus.photo_cloud_client.backup.BackupFile(sourceId = source.id, folderId = folderId,
+            name = "Report.pdf", relativePath = "Report.pdf", documentId = "hidden", mimeType = null, size = 1,
+            lastModified = null, checksum = null, serverFileId = null, syncedChecksum = null,
+            status = ru.tbcarus.photo_cloud_client.backup.BackupFileStatus.FAILED, failureReason = "Первая причина",
+            lastFailureAt = null, seenGeneration = 1, missingSince = null)
+        val id = treeDao.insertFile(file)
+        viewModel.selectSource(source.id)
+        await { viewModel.uiState.value.detailFiles?.singleOrNull()?.takeIf { it.failureReason == "Первая причина" } }
+        treeDao.updateFile(file.copy(id = id, failureReason = "Новая причина"))
+        await { viewModel.uiState.value.detailFiles?.singleOrNull()?.takeIf { it.failureReason == "Новая причина" } }
+        viewModel.selectSource(null)
+        assertNull(viewModel.uiState.value.detailFiles)
+    }
+
     // Состояние меняется асинхронно (Room и HTTP на своих потоках): ждём нужного значения.
     private suspend fun <T : Any> await(read: () -> T?): T = withTimeout(5_000) {
         while (true) {

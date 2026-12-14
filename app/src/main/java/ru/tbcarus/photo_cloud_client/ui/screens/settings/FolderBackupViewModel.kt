@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.tbcarus.photo_cloud_client.backup.BackupAccount
@@ -21,6 +23,7 @@ import ru.tbcarus.photo_cloud_client.backup.BackupAccountProvider
 import ru.tbcarus.photo_cloud_client.backup.BackupSource
 import ru.tbcarus.photo_cloud_client.backup.BackupSourceRepository
 import ru.tbcarus.photo_cloud_client.backup.BackupTreeDao
+import ru.tbcarus.photo_cloud_client.backup.BackupFile
 import ru.tbcarus.photo_cloud_client.backup.RegistrationState
 import ru.tbcarus.photo_cloud_client.backup.SourceFileCounters
 import ru.tbcarus.photo_cloud_client.backup.SourceActionResult
@@ -37,6 +40,8 @@ data class FolderBackupUiState(
     val sources: List<BackupSource> = emptyList(),
     /** Сводка файлов по ID источника; источника без файлов в ней нет. */
     val counters: Map<Long, SourceFileCounters> = emptyMap(),
+    val detailSourceId: Long? = null,
+    val detailFiles: List<BackupFile>? = null,
     val picked: PickedFolder? = null,
     val busy: Boolean = false,
     val message: String? = null
@@ -49,34 +54,37 @@ class FolderBackupViewModel @Inject constructor(
     private val repository: BackupSourceRepository,
     private val accounts: BackupAccountProvider,
     private val documents: LocalDocuments,
-    tree: BackupTreeDao
+    private val tree: BackupTreeDao
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FolderBackupUiState())
     val uiState: StateFlow<FolderBackupUiState> = _uiState.asStateFlow()
+    private val selectedSource = MutableStateFlow<Long?>(null)
 
     init {
         // Адрес восстанавливается из сохранённых настроек: Settings может открыться раньше Network.
         viewModelScope.launch { accounts.current() }
         viewModelScope.launch {
-            tree.observeCounters().collect { list -> _uiState.update { it.copy(counters = list.associateBy { c -> c.sourceId }) } }
-        }
-        viewModelScope.launch {
-            accounts.observe()
-                .flatMapLatest { account ->
-                    if (account == null) flowOf(null to emptyList()) else repository.observe(account).map { account to it }
+            val visibleSources = accounts.observe().flatMapLatest { account ->
+                if (account == null) flowOf(null to emptyList())
+                else repository.observe(account).map { account to it }
+            }
+            // Счётчики переиздаются при изменении backup_files, в том числе одной причины ошибки.
+            combine(visibleSources, selectedSource, tree.observeCounters()) { context, id, counters ->
+                Triple(context, id, counters)
+            }.collectLatest { (context, id, counters) ->
+                val (account, sources) = context
+                val files = if (id != null && sources.any { it.id == id }) tree.files(id) else null
+                val changed = account != _uiState.value.account
+                _uiState.update {
+                    val state = if (changed) FolderBackupUiState() else it
+                    state.copy(account = account, sources = sources, loaded = true,
+                        counters = counters.associateBy { c -> c.sourceId }, detailSourceId = id, detailFiles = files)
                 }
-                .collect { (account, sources) ->
-                    val changed = account != _uiState.value.account
-                    _uiState.update {
-                        if (changed) FolderBackupUiState(account = account, sources = sources, counters = it.counters, loaded = true)
-                        else it.copy(sources = sources, loaded = true)
-                    }
-                    if (changed && account != null) repository.refreshAccess(account)
-                }
+                if (changed && account != null) viewModelScope.launch { repository.refreshAccess(account) }
+            }
         }
     }
-
     /** Возврат на экран: доступ к деревьям мог быть отозван в настройках Android. */
     fun refreshAccess() {
         val account = _uiState.value.account ?: return
@@ -106,6 +114,15 @@ class FolderBackupViewModel @Inject constructor(
     }
 
     fun retry(id: Long, serverName: String?) = perform { repository.retry(id, serverName) }
+
+    fun selectSource(id: Long?) {
+        if (selectedSource.value != id) _uiState.update { it.copy(detailSourceId = id, detailFiles = null, message = null) }
+        selectedSource.value = id
+    }
+
+    fun restoreAccess(id: Long, uri: Uri?) {
+        if (uri != null) perform { repository.restoreAccess(id, uri) }
+    }
 
     /** Только подтверждённый активный источник: у ожидающих регистрации остаются повтор и отмена. */
     fun disable(source: BackupSource) {

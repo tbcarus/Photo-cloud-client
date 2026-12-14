@@ -78,6 +78,41 @@ class BackupSourceRepositoryTest {
     }
 
     @Test
+    fun restoreOnlyOriginalTreeWithoutRegistrationOrScheduling() = runBlocking {
+        repository.connect(tree, "Documents", "Documents")
+        val source = single(accountA)
+        dao.updateAccess(source.id, SourceAccess.PERMISSION_LOST)
+        access.persisted.clear()
+        assertTrue(repository.restoreAccess(source.id, otherTree) is SourceActionResult.NotConnected)
+        assertTrue(access.persisted.isEmpty())
+        assertEquals(SourceAccess.PERMISSION_LOST, single(accountA).accessState)
+        assertEquals(SourceActionResult.Done, repository.restoreAccess(source.id, tree))
+        assertEquals(listOf(tree), access.persisted)
+        assertEquals(source, single(accountA))
+        assertEquals(1, fakeServer.requests.size)
+        assertEquals(1, scheduler.enqueued)
+    }
+
+    @Test
+    fun restoreRejectsOtherAccountAndFailedPermissionAndKeepsUnavailableDistinct() = runBlocking {
+        repository.connect(tree, "Documents", "Documents")
+        val source = single(accountA)
+        dao.updateAccess(source.id, SourceAccess.PERMISSION_LOST)
+        access.persisted.clear()
+        accounts.account.value = accountB
+        assertTrue(repository.restoreAccess(source.id, tree) is SourceActionResult.NotConnected)
+        assertTrue(access.persisted.isEmpty())
+        accounts.account.value = accountA
+        access.persistAllowed = false
+        assertTrue(repository.restoreAccess(source.id, tree) is SourceActionResult.NotConnected)
+        assertEquals(SourceAccess.PERMISSION_LOST, single(accountA).accessState)
+        access.persistAllowed = true
+        access.states[tree] = SourceAccess.UNAVAILABLE
+        assertTrue(repository.restoreAccess(source.id, tree) is SourceActionResult.NotConnected)
+        assertEquals(SourceAccess.UNAVAILABLE, single(accountA).accessState)
+    }
+
+    @Test
     fun connectSavesSourceBeforeRequestAndActivatesIt() = runBlocking {
         val result = repository.connect(tree, "Documents", "Documents")
 

@@ -113,12 +113,6 @@ private fun SourceCard(
     onCancel: () -> Unit,
     onDisable: () -> Unit
 ) {
-    // Черновик имени нужен только после окончательного отказа Server.
-    var draft by rememberSaveable(source.id, source.serverName) { mutableStateOf(source.serverName) }
-    var confirmDisable by rememberSaveable(source.id) { mutableStateOf(false) }
-    if (confirmDisable) {
-        DisableSourceDialog(source.serverName, onConfirm = onDisable, onDismiss = { confirmDisable = false })
-    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(source.serverName, style = MaterialTheme.typography.titleSmall)
@@ -133,33 +127,7 @@ private fun SourceCard(
             source.registrationError?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            when (source.registrationState) {
-                RegistrationState.ACTIVE -> {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { confirmDisable = true }, enabled = !busy) { Text("Отключить резервирование") }
-                }
-                RegistrationState.REMOTE_DISABLED -> Unit
-                RegistrationState.PENDING_REGISTRATION -> {
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { onRetry(null) }, enabled = !busy) { Text("Повторить") }
-                }
-                RegistrationState.REGISTRATION_FAILED -> {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        label = { Text("Имя на сервере") },
-                        singleLine = true,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onRetry(draft) }, enabled = !busy) { Text("Повторить") }
-                        OutlinedButton(onClick = onCancel, enabled = !busy) { Text("Отменить") }
-                    }
-                }
-            }
+            SourceControls(source, busy, onRetry, onCancel, onDisable)
         }
     }
 }
@@ -196,3 +164,40 @@ internal fun countersText(counters: SourceFileCounters?): String {
 /** Изменённые после отправки файлы не перезаписываются: прежнюю версию сохранит следующий этап. */
 internal fun changedText(counters: SourceFileCounters?): String? =
     counters?.changed?.takeIf { it > 0 }?.let { "Изменённые файлы ждут сохранения новой версии: $it" }
+
+@Composable
+internal fun SourceControls(source: BackupSource, busy: Boolean, onRetry: (String?) -> Unit, onCancel: () -> Unit, onDisable: () -> Unit) {
+    // Черновик имени нужен только после окончательного отказа Server.
+    var draft by rememberSaveable(source.id, source.serverName) { mutableStateOf(source.serverName) }
+    var confirmDisable by rememberSaveable(source.id) { mutableStateOf(false) }
+    if (confirmDisable) {
+        DisableSourceDialog(source.serverName, onConfirm = onDisable, onDismiss = { confirmDisable = false })
+    }
+    when (source.registrationState) {
+        RegistrationState.ACTIVE -> {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { confirmDisable = true }, enabled = !busy) { Text("Отключить резервирование") }
+        }
+        RegistrationState.REMOTE_DISABLED -> Unit
+        RegistrationState.PENDING_REGISTRATION -> {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { onRetry(null) }, enabled = !busy) { Text("Повторить") }
+        }
+        RegistrationState.REGISTRATION_FAILED -> {
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                label = { Text("Имя на сервере") },
+                singleLine = true,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onRetry(draft) }, enabled = !busy) { Text("Повторить") }
+                OutlinedButton(onClick = onCancel, enabled = !busy) { Text("Отменить") }
+            }
+        }
+    }
+}

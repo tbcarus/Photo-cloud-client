@@ -308,6 +308,49 @@ class LibraryViewModel @Inject constructor(
 
     fun openFolder(folder: FolderDto) = loadFolder(_uiState.value.path + folder)
 
+    /** Переход из «Папок»: читаем существующее дерево, не создавая назначения. */
+    fun openBackupSource(source: ru.tbcarus.photo_cloud_client.backup.BackupSource) {
+        val session = context
+        if (session?.baseUrl != source.serverUrl || session.user != source.accountId) {
+            _uiState.update { it.copy(notice = "Аккаунт или сервер изменились. Откройте источник заново.") }
+            return
+        }
+        closeViewer()
+        closeVideo()
+        closePdf()
+        cancelExternal()
+        ownLibrary = null
+        relocationSource = null
+        _uiState.update { it.copy(shared = null) }
+        val current = beginLoad(emptyList(), null, keepRelocation = false)
+        loadJob = viewModelScope.launch {
+            val path = mutableListOf<FolderDto>()
+            suspend fun <T> read(result: LibraryResult<T>): T? {
+                if (current != generation || context != session) return null
+                return when (result) {
+                    is LibraryResult.Success -> result.value
+                    is LibraryResult.Failure -> { applyFailure(result, path); null }
+                }
+            }
+            val root = read(repository.getRoot()) ?: return@launch
+            path += root
+            val autoUploads = read(repository.getChildren(root.id))?.find { it.isAutoUploads }
+                ?: run {
+                    if (current == generation && _uiState.value.status == LibraryStatus.Loading) applyFailure(LibraryResult.NotFound, path)
+                    return@launch
+                }
+            path += autoUploads
+            val folder = read(repository.getChildren(autoUploads.id))?.find { it.id == source.serverRootFolderId }
+                ?: run {
+                    if (current == generation && _uiState.value.status == LibraryStatus.Loading) applyFailure(LibraryResult.NotFound, path)
+                    return@launch
+                }
+            path += folder
+            _uiState.update { it.copy(path = path.toList()) }
+            loadContent(current, path.toList())
+        }
+    }
+
     fun navigateUp() {
         val state = _uiState.value
         val path = state.path

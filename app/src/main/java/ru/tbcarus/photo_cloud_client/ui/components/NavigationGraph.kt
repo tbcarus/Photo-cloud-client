@@ -13,6 +13,8 @@ import ru.tbcarus.photo_cloud_client.ui.screens.library.TransferPanel
 import ru.tbcarus.photo_cloud_client.transfer.TransferState
 import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupSection
 import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupViewModel
+import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderListScreen
+import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderDetailScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -85,8 +87,15 @@ fun NavigationGraph(
             FilesScreen(viewModel, { navController.navigateToTab(Routes.Settings) }, {}, allFiles = true)
         }
         composable(Routes.FolderActivity) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                FolderBackupSection()
+            val folders: FolderBackupViewModel = hiltViewModel()
+            FolderListScreen(folders) { navController.navigate("activity/folders/$it") }
+        }
+        composable(Routes.FolderDetails,
+            arguments = listOf(androidx.navigation.navArgument("sourceId") { type = androidx.navigation.NavType.LongType })) { entry ->
+            val folders: FolderBackupViewModel = hiltViewModel()
+            FolderDetailScreen(folders, entry.arguments!!.getLong("sourceId")) { source ->
+                libraryViewModel.openBackupSource(source)
+                navController.navigateToTab(Routes.Library)
             }
         }
         composable(Routes.TransferActivity) {

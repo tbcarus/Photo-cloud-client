@@ -14,7 +14,8 @@ fun DisableSourceDialog(folderName: String, onConfirm: () -> Unit, onDismiss: ()
         text = {
             Text(
                 "Новые и изменённые файлы больше не будут отправляться на сервер. " +
-                    "Уже сохранённые файлы и предыдущие версии останутся в AutoUploads."
+                    "Уже сохранённые файлы и предыдущие версии останутся в AutoUploads. " +
+                    "Исходные файлы на телефоне не удаляются."
             )
         },
         confirmButton = {
