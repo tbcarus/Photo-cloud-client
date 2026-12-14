@@ -13,11 +13,11 @@ data class ActivitySummary(val text: String, val warning: String? = null)
 fun cameraSummary(state: FilesUiState): ActivitySummary {
     val check = state.cameraCheck?.check
     val pause = when (check?.state) {
-        CameraCheckState.AWAITING_DECISION -> "Camera на паузе: требуется решение по проверке копий"
+        CameraCheckState.AWAITING_DECISION -> "Камера на паузе: требуется решение по проверке копий"
         CameraCheckState.ERROR -> when (check.error) {
             CameraCheckError.NO_MEDIA_PERMISSION, CameraCheckError.NOT_SIGNED_IN,
             CameraCheckError.NO_SERVER_ADDRESS, CameraCheckError.AUTH,
-            CameraCheckError.DESTINATION_CHANGED -> "Camera на паузе: проверка копий требует внимания"
+            CameraCheckError.DESTINATION_CHANGED -> "Камера на паузе: проверка копий требует внимания"
             else -> null
         }
         else -> null
@@ -37,7 +37,7 @@ fun cameraSummary(state: FilesUiState): ActivitySummary {
     val text = when {
         pause != null -> "Резервирование на паузе до вашего решения"
         check?.state == CameraCheckState.RUNNING -> "Выполняется проверка резервных копий"
-        check?.state == CameraCheckState.ERROR -> "Проверка ожидает повтора; загрузки Camera на паузе"
+        check?.state == CameraCheckState.ERROR -> "Проверка ожидает повтора; загрузки камеры на паузе"
         warning != null -> warning.removePrefix("Камера: ")
         backup == null || !state.cameraCheckLoaded -> "Получаем состояние…"
         backup.isRunning -> "Выполняется резервное копирование"

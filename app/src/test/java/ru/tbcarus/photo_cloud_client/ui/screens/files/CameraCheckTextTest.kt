@@ -26,7 +26,7 @@ class CameraCheckTextTest {
         val progress = checkProgress(view(CameraCheckStage.SCAN))
         assertNull(progress.total)
         assertNull(progress.percent)
-        assertEquals("Шаг 1 из 4: Сканирование Camera", checkProgressText(progress))
+        assertEquals("Шаг 1 из 4: Сканирование камеры", checkProgressText(progress))
     }
 
     @Test
@@ -36,7 +36,7 @@ class CameraCheckTextTest {
 
         // Сверяются только строки с checksum; нечитаемые учтены отдельно.
         val server = checkProgress(view(CameraCheckStage.SERVER, CameraCheckCounts(total = 8, withChecksum = 7, answered = 0)))
-        assertEquals("Шаг 3 из 4: Сверка с Server — 0 / 7 (0%)", checkProgressText(server))
+        assertEquals("Шаг 3 из 4: Сверка с сервером — 0 / 7 (0%)", checkProgressText(server))
 
         val finishing = checkProgress(view(CameraCheckStage.SERVER, CameraCheckCounts(total = 8, withChecksum = 7, answered = 7)))
         assertEquals("Шаг 4 из 4: Завершение", checkProgressText(finishing))
@@ -51,9 +51,9 @@ class CameraCheckTextTest {
         assertEquals("Загрузить 1 файл", checkUploadButtonText(1))
         assertEquals("Загрузить 3 файла", checkUploadButtonText(3))
         assertEquals("Загрузить 5 файлов", checkUploadButtonText(5))
-        assertEquals("Автоматическая загрузка Camera приостановлена: 1 файл ждёт решения.", checkDeferredText(1))
-        assertEquals("Автоматическая загрузка Camera приостановлена: 11 файлов ждут решения.", checkDeferredText(11))
-        assertEquals("Автоматическая загрузка Camera приостановлена: 2 файла ждут решения.", checkDeferredText(2))
+        assertEquals("Автоматическая загрузка камеры приостановлена: 1 файл ждёт решения.", checkDeferredText(1))
+        assertEquals("Автоматическая загрузка камеры приостановлена: 11 файлов ждут решения.", checkDeferredText(11))
+        assertEquals("Автоматическая загрузка камеры приостановлена: 2 файла ждут решения.", checkDeferredText(2))
     }
 
     @Test

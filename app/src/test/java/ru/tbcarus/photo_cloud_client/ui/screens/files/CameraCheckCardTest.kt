@@ -94,7 +94,7 @@ class CameraCheckCardTest {
         compose.onNodeWithText("Позже").performClick()
 
         view = check(CameraCheckState.AWAITING_DECISION, CameraCheckStage.DONE, counts, deferred = true)
-        compose.onNodeWithText("Автоматическая загрузка Camera приостановлена: 3 файла ждут решения.").assertIsDisplayed()
+        compose.onNodeWithText("Автоматическая загрузка камеры приостановлена: 3 файла ждут решения.").assertIsDisplayed()
         compose.onNodeWithText("Загрузить 3 файла").performClick()
         compose.onNodeWithText("Отказаться от проверки").performClick()
 
@@ -106,7 +106,7 @@ class CameraCheckCardTest {
         val counts = CameraCheckCounts(total = 5, confirmed = 4, missing = 1)
         view = check(CameraCheckState.AWAITING_DECISION, CameraCheckStage.DONE, counts, deferred = true)
         show()
-        compose.onNodeWithText("Автоматическая загрузка Camera приостановлена: 1 файл ждёт решения.").assertIsDisplayed()
+        compose.onNodeWithText("Автоматическая загрузка камеры приостановлена: 1 файл ждёт решения.").assertIsDisplayed()
         compose.onNodeWithText("Загрузить 1 файл").assertIsDisplayed()
         compose.onNodeWithText("Не найдено на сервере: 1").assertDoesNotExist()
 

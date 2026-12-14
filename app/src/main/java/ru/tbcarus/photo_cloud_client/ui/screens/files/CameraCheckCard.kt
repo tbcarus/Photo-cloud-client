@@ -46,7 +46,8 @@ fun CameraCheckCard(view: CameraCheckView?, busy: Boolean, message: String?, act
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Text("Проверка копий", style = MaterialTheme.typography.titleSmall)
+            Text("Проверка резервных копий", style = MaterialTheme.typography.titleSmall)
+            Small("Проверяет, что фотографии и видео с камеры телефона действительно присутствуют в облаке, даже если ранее они были отмечены как загруженные")
             when (view?.check?.state) {
                 null -> Idle(busy, actions)
                 CameraCheckState.RUNNING -> Running(view, busy, actions)
@@ -64,7 +65,7 @@ fun CameraCheckCard(view: CameraCheckView?, busy: Boolean, message: String?, act
 
 @Composable
 private fun Idle(busy: Boolean, actions: CameraCheckActions) {
-    Small("Сверить все фото Camera с сервером. До вашего решения новые загрузки Camera приостанавливаются.")
+    Small("На время проверки и до вашего решения загрузки камеры приостанавливаются.")
     Button(onClick = actions.onStart, enabled = !busy) { Text("Проверить копии") }
 }
 
@@ -105,6 +106,7 @@ private fun Failed(view: CameraCheckView, busy: Boolean, actions: CameraCheckAct
 @Composable
 private fun Awaiting(view: CameraCheckView, busy: Boolean, actions: CameraCheckActions) {
     val missing = checkMissingCount(view)
+    Small("Резервное копирование камеры приостановлено до принятия решения.")
     if (view.check.deferred) {
         // «Позже»: итог свёрнут до строки о паузе, подробности открываются по запросу.
         var expanded by rememberSaveable { mutableStateOf(false) }

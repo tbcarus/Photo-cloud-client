@@ -1,6 +1,14 @@
 package ru.tbcarus.photo_cloud_client.ui.screens
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.testTag
+import ru.tbcarus.photo_cloud_client.ui.screens.files.FilesUiState
+import ru.tbcarus.photo_cloud_client.ui.screens.files.cameraBackupTitle
+import ru.tbcarus.photo_cloud_client.ui.screens.files.cameraCurrentFiles
+import ru.tbcarus.photo_cloud_client.ui.screens.files.cameraStatistics
+import ru.tbcarus.photo_cloud_client.media.CameraCheckState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +41,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ru.tbcarus.photo_cloud_client.media.BackupIssueKind
 import ru.tbcarus.photo_cloud_client.media.BackupPhase
-import ru.tbcarus.photo_cloud_client.media.BackupState
 import ru.tbcarus.photo_cloud_client.media.FailureReason
 import ru.tbcarus.photo_cloud_client.media.MediaFile
 import ru.tbcarus.photo_cloud_client.media.MediaFileStatus
@@ -44,13 +51,11 @@ import ru.tbcarus.photo_cloud_client.ui.screens.files.CameraCheckActions
 import ru.tbcarus.photo_cloud_client.ui.screens.files.CameraCheckCard
 import ru.tbcarus.photo_cloud_client.ui.screens.files.FilesViewModel
 import ru.tbcarus.photo_cloud_client.ui.screens.files.RetryMessage
-import ru.tbcarus.photo_cloud_client.ui.screens.files.backupCountersText
 import ru.tbcarus.photo_cloud_client.ui.screens.files.backupIssueText
-import ru.tbcarus.photo_cloud_client.ui.screens.files.backupTitle
 import ru.tbcarus.photo_cloud_client.ui.screens.files.formatBackupTime
 
 @Composable
-fun FilesScreen(viewModel: FilesViewModel, onOpenSettings: () -> Unit) {
+fun FilesScreen(viewModel: FilesViewModel, onOpenSettings: () -> Unit, onAllFiles: () -> Unit, allFiles: Boolean = false) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
@@ -70,72 +75,82 @@ fun FilesScreen(viewModel: FilesViewModel, onOpenSettings: () -> Unit) {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        // Экран — монитор состояния автосинхронизации (A7.2): одна карточка состояния backup,
-        // синхронизацию ведут MediaChangeObserver + Поставщик и Загрузчик WorkManager.
-        state.backupState?.let { backup ->
-            BackupStateCard(backup)
-            Spacer(Modifier.height(8.dp))
+    CameraContent(state, hasMediaLocation, onOpenSettings, onAllFiles, viewModel::retryFailed,
+        CameraCheckActions(viewModel::startCheck, viewModel::cancelCheck, viewModel::retryCheck,
+            viewModel::confirmCheckUpload, viewModel::deferCheck, viewModel::dismissCheck), allFiles)
+}
 
-            CameraCheckCard(
-                view = state.cameraCheck,
-                busy = state.checkBusy,
-                message = state.checkMessage,
-                actions = CameraCheckActions(
-                    onStart = viewModel::startCheck,
-                    onCancel = viewModel::cancelCheck,
-                    onRetry = viewModel::retryCheck,
-                    onConfirm = viewModel::confirmCheckUpload,
-                    onDefer = viewModel::deferCheck,
-                    onDismiss = viewModel::dismissCheck
-                )
-            )
-            Spacer(Modifier.height(8.dp))
-
-            // Кнопка — только при FAILED в индексе; сообщение об итоге остаётся видимым и после сброса.
-            if (backup.counters.failed > 0 || state.retryMessage != null) {
-                RetryFailedRow(
-                    failed = backup.counters.failed,
-                    retrying = state.retryingFailed,
-                    message = state.retryMessage,
-                    onRetry = viewModel::retryFailed,
-                    onOpenSettings = onOpenSettings
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-
-            // Пояснение о геоданных — только при полном доступе к фото, иначе причину показывает карточка выше.
-            val hasMediaAccess = backup.issues.none { it.kind == BackupIssueKind.NO_MEDIA_PERMISSION }
-            if (!hasMediaLocation && hasMediaAccess) {
-                MediaLocationHintCard()
-                Spacer(Modifier.height(8.dp))
+@Composable
+fun CameraContent(
+    state: FilesUiState,
+    hasMediaLocation: Boolean = true,
+    onOpenSettings: () -> Unit = {},
+    onAllFiles: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    checkActions: CameraCheckActions = CameraCheckActions(),
+    allFiles: Boolean = false
+) {
+    val files = remember(state.files, allFiles) { if (allFiles) state.files else cameraCurrentFiles(state.files) }
+    val statistics = remember(state.files) { cameraStatistics(state.files) }
+    val listState = rememberLazyListState()
+    var focusedCheck by rememberSaveable { mutableStateOf(false) }
+    // При входе с предупреждения решение видно сразу; «Позже» не вызывает повторную прокрутку.
+    LaunchedEffect(state.cameraCheckLoaded) {
+        if (!allFiles && state.cameraCheckLoaded && !focusedCheck) {
+            focusedCheck = true
+            if (state.cameraCheck?.check?.state in setOf(CameraCheckState.AWAITING_DECISION, CameraCheckState.ERROR)) {
+                listState.scrollToItem(2)
             }
         }
-
-        HorizontalDivider()
-        Spacer(Modifier.height(4.dp))
-
-        // Список локальных фото
-        if (state.files.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Нет локальных фото. Синхронизация запустится автоматически.")
-            }
-        } else {
-            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                items(state.files, key = { it.mediaStoreId }) { file ->
-                    MediaFileListItem(file)
-                    HorizontalDivider()
+    }
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("camera-list"),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!allFiles) {
+            item(key = "state") { BackupStateCard(state) }
+            item(key = "statistics") {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Статистика", style = MaterialTheme.typography.titleSmall)
+                        if (!state.filesLoaded) Text("Получение статистики…") else {
+                            Text("Обнаружено: ${statistics.detected} · Сохранено: ${statistics.saved}")
+                            Text("Ожидают: ${statistics.waiting} · В обработке: ${statistics.processing}")
+                            Text("Ошибки: ${statistics.errors}", color = if (statistics.errors > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        }
+                        Text("Состояния локального индекса, включая незавершённую обработку. Наличие копий в облаке проверяется отдельно.", style = MaterialTheme.typography.bodySmall)
+                        state.backupState?.lastUploadAt?.let {
+                            Text("Последняя успешная отправка файла: ${formatBackupTime(it, System.currentTimeMillis())}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             }
+            item(key = "check") {
+                if (state.cameraCheckLoaded) CameraCheckCard(state.cameraCheck, state.checkBusy, state.checkMessage, checkActions)
+                else Text("Получение состояния проверки…")
+            }
+        } else {
+            item { Text("Локальные записи камеры и состояния резервного копирования", style = MaterialTheme.typography.bodyMedium) }
+        }
+        if (statistics.errors > 0 || state.retryMessage != null) {
+            item { RetryFailedRow(statistics.errors, state.retryingFailed, state.retryMessage, onRetry, onOpenSettings) }
+        }
+        if (!allFiles) {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Текущие и проблемные файлы", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = onAllFiles) { Text("Все файлы") }
+                }
+                if (state.filesLoaded && files.isEmpty()) Text("Нет текущих и проблемных файлов", style = MaterialTheme.typography.bodySmall)
+            }
+        } else if (state.filesLoaded && files.isEmpty()) {
+            item { Text("Локальных записей пока нет") }
+        }
+        items(files, key = { it.uri }) { file ->
+            MediaFileListItem(file)
+            HorizontalDivider()
+        }
+        if (!allFiles && !hasMediaLocation && state.backupState?.issues?.none { it.kind == BackupIssueKind.NO_MEDIA_PERMISSION } == true) {
+            item { MediaLocationHintCard() }
         }
     }
 }
@@ -145,13 +160,19 @@ fun FilesScreen(viewModel: FilesViewModel, onOpenSettings: () -> Unit) {
  * работой другой), счётчики индекса и время последней проверки и отправки. Прогресса в процентах нет.
  */
 @Composable
-private fun BackupStateCard(state: BackupState) {
-    val container = when (state.phase) {
+private fun BackupStateCard(uiState: FilesUiState) {
+    val state = uiState.backupState
+    val phase = when (uiState.cameraCheck?.check?.state) {
+        CameraCheckState.AWAITING_DECISION, CameraCheckState.ERROR -> BackupPhase.ATTENTION_REQUIRED
+        CameraCheckState.RUNNING -> BackupPhase.RUNNING
+        else -> state?.phase
+    }
+    val container = when (phase) {
         BackupPhase.ATTENTION_REQUIRED -> MaterialTheme.colorScheme.errorContainer
         BackupPhase.SYNCED -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    val onContainer = when (state.phase) {
+    val onContainer = when (phase) {
         BackupPhase.ATTENTION_REQUIRED -> MaterialTheme.colorScheme.onErrorContainer
         BackupPhase.SYNCED -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -166,17 +187,17 @@ private fun BackupStateCard(state: BackupState) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Немодальный индикатор: прогон может идти и когда нужна реакция пользователя (Поставщик без входа).
-                if (state.isRunning) {
+                if (state?.isRunning == true || uiState.cameraCheck?.check?.state == CameraCheckState.RUNNING) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = onContainer)
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(
-                    text = backupTitle(state),
+                    text = cameraBackupTitle(uiState),
                     style = MaterialTheme.typography.titleSmall,
                     color = onContainer
                 )
             }
-            state.issues.forEach { issue ->
+            state?.issues?.forEach { issue ->
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = backupIssueText(issue, state.counters, formatTime),
@@ -184,24 +205,7 @@ private fun BackupStateCard(state: BackupState) {
                     color = onContainer
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            backupCountersText(state.counters).forEach { line ->
-                Text(text = line, style = MaterialTheme.typography.bodySmall, color = onContainer)
-            }
-            state.lastScanAt?.let {
-                Text(
-                    text = "Фото проверены: ${formatTime(it)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = onContainer
-                )
-            }
-            state.lastUploadAt?.let {
-                Text(
-                    text = "Последняя отправка: ${formatTime(it)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = onContainer
-                )
-            }
+
         }
     }
 }
@@ -224,7 +228,7 @@ private fun RetryFailedRow(
         message?.let {
             Text(text = it.text, style = MaterialTheme.typography.bodySmall)
             if (it.needsSettings) {
-                TextButton(onClick = onOpenSettings) { Text("Открыть Settings") }
+                TextButton(onClick = onOpenSettings) { Text("Открыть настройки") }
             }
         }
     }
@@ -246,7 +250,7 @@ private fun MediaLocationHintCard() {
             )
             Text(
                 text = "Резервное копирование продолжается, но координаты съёмки могут не сохраниться в копии. " +
-                    "Доступ можно выдать на экране Settings.",
+                    "Доступ можно выдать на экране «Настройки».",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -269,7 +273,7 @@ private fun MediaFileListItem(file: MediaFile) {
         Text(
             text = buildSecondaryLine(file),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (file.status == MediaFileStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -279,24 +283,24 @@ private fun buildSecondaryLine(file: MediaFile): String {
     val size     = formatSize(file.size)
     val status   = formatStatus(file.status)
     val checksum = if (file.checksum != null) "✓ checksum" else "— checksum"
-    val base = "$path · $size · $status · $checksum"
+    val base = "$status · $size\n$path · $checksum"
     // Для FAILED показываем краткую причину (Stage 5K).
-    val reason = file.failureReason?.let { " · ${formatFailureReason(it)}" } ?: ""
+    val reason = file.failureReason?.takeIf { file.status == MediaFileStatus.FAILED }?.let { "\n${formatFailureReason(it)}" } ?: ""
     return base + reason
 }
 
 private fun formatFailureReason(reason: FailureReason): String = when (reason) {
-    FailureReason.CHECKSUM_IO    -> "Checksum I/O error"
-    FailureReason.FILE_NOT_FOUND -> "File not found"
-    FailureReason.PERMISSION     -> "Permission denied"
-    FailureReason.NOT_IMAGE      -> "Not an image"
+    FailureReason.CHECKSUM_IO    -> "Не удалось прочитать файл для вычисления контрольной суммы"
+    FailureReason.FILE_NOT_FOUND -> "Файл не найден"
+    FailureReason.PERMISSION     -> "Нет доступа к файлу"
+    FailureReason.NOT_IMAGE      -> "Неподдерживаемый файл"
     FailureReason.SIZE_UNKNOWN   -> "Размер файла неизвестен"
     FailureReason.FILE_TOO_LARGE -> "Файл больше 20 GiB"
     FailureReason.HTTP_400       -> "HTTP 400"
     FailureReason.HTTP_409       -> "HTTP 409"
     FailureReason.HTTP_413       -> "HTTP 413"
     FailureReason.CHANGED_DURING_UPLOAD -> "Содержимое файла изменяется во время загрузки"
-    FailureReason.UNKNOWN        -> "Unknown error"
+    FailureReason.UNKNOWN        -> "Неизвестная ошибка"
 }
 
 private fun formatSize(bytes: Long): String = when {
@@ -306,12 +310,12 @@ private fun formatSize(bytes: Long): String = when {
 }
 
 private fun formatStatus(status: MediaFileStatus): String = when (status) {
-    MediaFileStatus.PENDING        -> "Pending"
-    MediaFileStatus.HASHING        -> "Hashing"
-    MediaFileStatus.CHECKSUM_READY -> "Ready"
-    MediaFileStatus.PENDING_UPLOAD -> "Pending upload"
-    MediaFileStatus.UPLOADING      -> "Uploading"
-    MediaFileStatus.SYNCED         -> "Synced"
-    MediaFileStatus.FAILED         -> "Failed"
-    MediaFileStatus.LOCAL_DELETED  -> "Deleted"
+    MediaFileStatus.PENDING        -> "Ожидает подготовки"
+    MediaFileStatus.HASHING        -> "Вычисление контрольной суммы"
+    MediaFileStatus.CHECKSUM_READY -> "Ожидает сверки с сервером"
+    MediaFileStatus.PENDING_UPLOAD -> "Ожидает загрузки"
+    MediaFileStatus.UPLOADING      -> "Загрузка"
+    MediaFileStatus.SYNCED         -> "Сохранён"
+    MediaFileStatus.FAILED         -> "Ошибка"
+    MediaFileStatus.LOCAL_DELETED  -> "Удалён локально"
 }

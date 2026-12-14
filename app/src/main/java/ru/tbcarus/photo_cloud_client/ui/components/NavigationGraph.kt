@@ -76,7 +76,13 @@ fun NavigationGraph(
         }
         composable(Routes.CameraActivity) {
             val viewModel: FilesViewModel = hiltViewModel()
-            FilesScreen(viewModel = viewModel, onOpenSettings = { navController.navigateToTab(Routes.Settings) })
+            FilesScreen(viewModel = viewModel, onOpenSettings = { navController.navigateToTab(Routes.Settings) },
+                onAllFiles = { navController.navigate(Routes.CameraAllFiles) })
+        }
+        composable(Routes.CameraAllFiles) { entry ->
+            val cameraEntry = androidx.compose.runtime.remember(entry) { navController.getBackStackEntry(Routes.CameraActivity) }
+            val viewModel: FilesViewModel = hiltViewModel(cameraEntry)
+            FilesScreen(viewModel, { navController.navigateToTab(Routes.Settings) }, {}, allFiles = true)
         }
         composable(Routes.FolderActivity) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {

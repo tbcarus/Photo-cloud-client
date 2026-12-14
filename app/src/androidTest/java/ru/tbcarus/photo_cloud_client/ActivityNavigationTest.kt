@@ -45,7 +45,14 @@ class ActivityNavigationTest {
             for ((title, detail) in listOf("Камера" to "Проверить копии", "Папки" to "Добавить папку", "Передачи" to "Нет текущих передач")) {
                 compose.onNodeWithTag("activity-$title").performClick()
                 waitFor(hasText(detail))
-                compose.onNodeWithText("Назад").performClick()
+                if (title == "Камера") {
+                    compose.onNodeWithText("Все файлы").performScrollTo().performClick()
+                    waitFor(hasText("Локальные записи камеры и состояния резервного копирования"))
+                    compose.onNodeWithContentDescription("Назад").performClick()
+                    waitFor(hasText("Проверка резервных копий"))
+                }
+                if (title == "Камера") compose.onNodeWithContentDescription("Назад").performClick()
+                else compose.onNodeWithText("Назад").performClick()
                 waitFor(hasTestTag("activity-Камера"))
             }
             val db = AppDatabase.getInstance(context)
@@ -61,13 +68,13 @@ class ActivityNavigationTest {
                     "content://fixture/file", "Test.jpg", 1, "image/jpeg", null, 1, false,
                     status = ManualUploadJob.FAILED, error = "Нет доступа к файлу")))
             }
-            waitFor(hasText("Camera на паузе: требуется решение по проверке копий"))
+            waitFor(hasText("Камера на паузе: требуется решение по проверке копий"))
             waitFor(hasText("Папки: требуется восстановить доступ"))
             waitFor(hasText("Передачи: ошибок загрузки — 1"))
-            compose.onNodeWithText("Camera на паузе: требуется решение по проверке копий").performClick()
+            compose.onNodeWithText("Камера на паузе: требуется решение по проверке копий").performClick()
             waitFor(hasText("Показать результат"))
             compose.onNodeWithText("Отказаться от проверки").assertExists()
-            compose.onNodeWithText("Назад").performClick()
+            compose.onNodeWithContentDescription("Назад").performClick()
             compose.onNodeWithTag("activity-Передачи").performClick()
             waitFor(hasText("Повторить"))
             compose.onNodeWithText("Убрать").performClick()

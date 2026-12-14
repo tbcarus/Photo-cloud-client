@@ -8,9 +8,10 @@ object Routes {
     const val Library = "library"
     const val Files = "files"
     const val CameraActivity = "activity/camera"
+    const val CameraAllFiles = "activity/camera/all"
     const val FolderActivity = "activity/folders"
     const val TransferActivity = "activity/transfers"
-    val activityDetails = setOf(CameraActivity, FolderActivity, TransferActivity)
+    val activityDetails = setOf(CameraActivity, CameraAllFiles, FolderActivity, TransferActivity)
     fun isActivity(route: String?) = route == Files || route in activityDetails
     // Не вкладка нижней панели: открывается колокольчиком верхней панели.
     const val Notifications = "notifications"

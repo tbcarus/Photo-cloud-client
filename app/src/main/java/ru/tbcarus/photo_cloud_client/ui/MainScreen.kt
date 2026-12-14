@@ -1,5 +1,9 @@
 package ru.tbcarus.photo_cloud_client.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import android.app.Activity
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
@@ -142,6 +146,7 @@ private fun MainContent(
                         title = { Text(when (currentRoute) {
                             Routes.Files -> "Активность"
                             Routes.CameraActivity -> "Камера"
+                            Routes.CameraAllFiles -> "Все файлы"
                             Routes.FolderActivity -> "Папки"
                             Routes.TransferActivity -> "Передачи"
                             else -> "Photo Cloud"
@@ -149,7 +154,11 @@ private fun MainContent(
                         navigationIcon = {
                             if ((currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) || currentRoute in Routes.activityDetails) &&
                                 currentRoute != startDestination) {
-                                TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
+                                if (currentRoute == Routes.CameraActivity || currentRoute == Routes.CameraAllFiles) {
+                                    IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
+                                } else {
+                                    TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
+                                }
                             }
                         },
                         actions = {

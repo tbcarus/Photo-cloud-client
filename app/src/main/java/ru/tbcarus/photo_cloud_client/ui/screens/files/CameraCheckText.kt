@@ -18,13 +18,13 @@ const val CHECK_STEPS = 4
 fun checkProgress(view: CameraCheckView): CheckProgress {
     val counts = view.counts
     return when (view.check.stage) {
-        CameraCheckStage.SCAN -> CheckProgress(1, "Сканирование Camera", 0, null)
+        CameraCheckStage.SCAN -> CheckProgress(1, "Сканирование камеры", 0, null)
         CameraCheckStage.HASH -> CheckProgress(2, "Вычисление checksum", counts.prepared, counts.total)
         CameraCheckStage.SERVER ->
             if (counts.withChecksum > 0 && counts.answered == counts.withChecksum) {
                 CheckProgress(4, "Завершение", 0, null)
             } else {
-                CheckProgress(3, "Сверка с Server", counts.answered, counts.withChecksum)
+                CheckProgress(3, "Сверка с сервером", counts.answered, counts.withChecksum)
             }
         CameraCheckStage.DONE -> CheckProgress(4, "Завершение", 0, null)
     }
@@ -90,7 +90,7 @@ fun checkUploadButtonText(missing: Int): String = "Загрузить ${filesCou
 /** Свёрнутый результат после «Позже». */
 fun checkDeferredText(missing: Int): String {
     val verb = if (missing % 10 == 1 && missing % 100 != 11) "ждёт" else "ждут"
-    return "Автоматическая загрузка Camera приостановлена: ${filesCount(missing)} $verb решения."
+    return "Автоматическая загрузка камеры приостановлена: ${filesCount(missing)} $verb решения."
 }
 
 /** Итоговая строка завершённой проверки. */
@@ -104,7 +104,7 @@ fun checkFinishedText(view: CameraCheckView): String {
     }
 }
 
-const val CHECK_PAUSE_TEXT = "Автоматическая загрузка Camera приостановлена до завершения проверки и вашего решения."
+const val CHECK_PAUSE_TEXT = "Автоматическая загрузка камеры приостановлена до завершения проверки и вашего решения."
 const val CHECK_CANCEL_HINT =
     "Отмена вернёт обычную автоматическую синхронизацию — она может загрузить недостающие файлы."
 const val CHECK_SCOPE_HINT =

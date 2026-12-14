@@ -6,6 +6,7 @@ import ru.tbcarus.photo_cloud_client.media.MediaFile
 
 data class FilesUiState(
     val files: List<MediaFile> = emptyList(),
+    val filesLoaded: Boolean = false,
     /** Состояние резервного копирования; null — ещё не получено. */
     val backupState: BackupState? = null,
     /** Ручной повтор FAILED выполняется: кнопка неактивна. */

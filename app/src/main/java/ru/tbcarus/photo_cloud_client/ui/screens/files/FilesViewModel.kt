@@ -40,7 +40,7 @@ class FilesViewModel @Inject constructor(
         // Подписываемся на Room; список обновляется автоматически при изменениях индекса
         viewModelScope.launch {
             mediaFileRepository.observeAll().collect { files ->
-                _uiState.update { it.copy(files = files) }
+                _uiState.update { it.copy(files = files, filesLoaded = true) }
             }
         }
 

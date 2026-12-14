@@ -84,7 +84,7 @@ class ActivityAppearanceTest {
                 state = CameraCheckState.AWAITING_DECISION, stage = CameraCheckStage.DONE,
                 serverUrl = "http://fixture.invalid/", accountId = "test", startedAt = 1, deferred = true), CameraCheckCounts(missing = 24)))
         }
-        compose.onNodeWithText("Camera на паузе: требуется решение по проверке копий").performClick()
+        compose.onNodeWithText("Камера на паузе: требуется решение по проверке копий").performClick()
         compose.runOnIdle { org.junit.Assert.assertEquals("camera", opened) }
         screenshot("04-q01-decision")
     }
