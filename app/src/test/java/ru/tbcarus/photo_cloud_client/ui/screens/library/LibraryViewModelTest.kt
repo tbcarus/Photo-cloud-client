@@ -632,10 +632,10 @@ class LibraryViewModelTest {
     fun uploadIsOfferedInRootAndUserFoldersButNotInCamera() {
         repository.setChildren(root, camera, alpha)
         opened()
-        assertEquals(UploadDestination(root.id, isRoot = true), viewModel.uploadDestination())
+        assertEquals(UploadDestination(root.id, isRoot = true, root.name, listOf(root.id)), viewModel.uploadDestination())
 
         viewModel.openFolder(alpha)
-        assertEquals(UploadDestination(alpha.id, isRoot = false), viewModel.uploadDestination())
+        assertEquals(UploadDestination(alpha.id, isRoot = false, alpha.name, listOf(root.id, alpha.id)), viewModel.uploadDestination())
 
         viewModel.navigateUp()
         viewModel.openFolder(camera)
@@ -660,7 +660,7 @@ class LibraryViewModelTest {
         assertEquals(LibraryStatus.Content, state.status)
         assertFalse(state.isSourceRoot)
         assertTrue(state.canUpload)
-        assertEquals(UploadDestination(source.id, isRoot = false), viewModel.uploadDestination())
+        assertEquals(UploadDestination(source.id, isRoot = false, source.name, listOf(root.id, autoUploads.id, source.id)), viewModel.uploadDestination())
         assertEquals(listOf(nestedSource), state.folders)
         assertEquals(listOf(10L, 11L), fileIds())
         assertEquals(listOf("children:${source.id}", "files:${source.id}:0"), repository.calls.sorted())

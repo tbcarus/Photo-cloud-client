@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
+import ru.tbcarus.photo_cloud_client.transfer.byteProgress
 
 @Composable
 fun ManualUploadPanel(jobs: List<ManualUploadJob>, onCancel: (String) -> Unit,
@@ -32,8 +33,8 @@ fun ManualUploadPanel(jobs: List<ManualUploadJob>, onCancel: (String) -> Unit,
                         val status = when (job.status) {
                             ManualUploadJob.QUEUED -> "Ожидает загрузки"
                             ManualUploadJob.VERIFYING -> "Проверка файла"
-                            ManualUploadJob.RUNNING -> "Загружается"
-                            ManualUploadJob.COMPLETED -> "Загружен"
+                            ManualUploadJob.RUNNING -> "Обработка / ожидание продолжения"
+                            ManualUploadJob.COMPLETED -> "Сохранено в облаке"
                             ManualUploadJob.FAILED -> "Ошибка: ${job.error ?: "неизвестная"}"
                             ManualUploadJob.UNCERTAIN -> "Уточняется результат Server"
                             ManualUploadJob.CANCEL_PENDING -> "Ожидает отмены на Server"
@@ -41,9 +42,8 @@ fun ManualUploadPanel(jobs: List<ManualUploadJob>, onCancel: (String) -> Unit,
                             else -> "Отменён"
                         }
                         Text(status, style = MaterialTheme.typography.bodySmall)
-                        if (job.status == ManualUploadJob.RUNNING && job.size != null && job.size > 0) {
-                            val progress = (job.confirmedOffset.toDouble() / job.size.toDouble()).toFloat().coerceIn(0f, 1f)
-                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                        if (job.status == ManualUploadJob.RUNNING) job.byteProgress()?.let { progress ->
+                            LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth())
                         }
                         Row {
                             if (job.status in setOf(ManualUploadJob.QUEUED, ManualUploadJob.RUNNING,
@@ -53,8 +53,13 @@ fun ManualUploadPanel(jobs: List<ManualUploadJob>, onCancel: (String) -> Unit,
                             if (job.status == ManualUploadJob.FAILED) {
                                 TextButton(onClick = { onRetry(job.id) }) { Text("Повторить") }
                             }
-                            if (job.status in setOf(ManualUploadJob.FAILED, ManualUploadJob.COMPLETED, ManualUploadJob.CANCELLED)) {
-                                TextButton(onClick = { onDismiss(job.id) }) { Text("Убрать") }
+                            val canClearOperation = jobs.filter { it.operationId == job.operationId }.all {
+                                it.status in setOf(ManualUploadJob.COMPLETED, ManualUploadJob.CANCELLED)
+                            }
+                            if (job.status == ManualUploadJob.FAILED || canClearOperation) {
+                                TextButton(onClick = { onDismiss(job.id) }) {
+                                    Text(if (job.status == ManualUploadJob.FAILED) "Убрать" else "Очистить операцию")
+                                }
                             }
                         }
                     }

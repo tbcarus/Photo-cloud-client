@@ -56,7 +56,7 @@ class PhoneViewModelTest {
         assertEquals("Добавлено в очередь: 1 файл", ready(vm).message)
         vm.consumeMessage()
         assertNull(vm.state.value.message)
-        verify(queue).enqueue(UploadDestination(2, false), uris, account)
+        verify(queue).enqueue(UploadDestination(2, false, child.name, listOf(1, 2)), uris, account)
     }
 
     @Test fun deletedDestinationRequiresExplicitReplacement() = runBlocking {
@@ -70,7 +70,7 @@ class PhoneViewModelTest {
         assertNull(ready(vm).error)
         vm.confirm()
         ready(vm)
-        verify(queue).enqueue(UploadDestination(1, true), uris, account)
+        verify(queue).enqueue(UploadDestination(1, true, root.name, listOf(1)), uris, account)
         assertEquals(listOf(1L), preferences.manualDestination(account.serverUrl, account.accountId))
     }
 

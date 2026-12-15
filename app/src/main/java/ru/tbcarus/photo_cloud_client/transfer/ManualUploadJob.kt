@@ -6,10 +6,12 @@ import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /** Очередь ручных файлов; серверная сессия большого файла хранится в upload_sessions по тому же UUID. */
-@Entity(tableName = "manual_upload_jobs", indices = [Index(value = ["serverUrl", "accountId", "status", "createdAt"])])
+@Entity(tableName = "manual_upload_jobs", indices = [Index(value = ["serverUrl", "accountId", "status", "createdAt"]),
+    Index(value = ["serverUrl", "accountId", "operationId"])])
 data class ManualUploadJob(
     @PrimaryKey val id: String,
     val serverUrl: String,
@@ -26,7 +28,10 @@ data class ManualUploadJob(
     val confirmedOffset: Long = 0,
     val status: String = QUEUED,
     val error: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val operationId: String,
+    val destinationName: String? = null,
+    val destinationPath: List<Long> = emptyList()
 ) {
     companion object {
         const val QUEUED = "QUEUED"
@@ -63,6 +68,27 @@ interface ManualUploadDao {
 
     @Query("DELETE FROM manual_upload_jobs WHERE id = :id AND status IN ('COMPLETED','FAILED','CANCELLED')")
     suspend fun dismiss(id: String): Int
+
+    @Transaction
+    suspend fun dismissFailed(id: String): Int {
+        if (get(id)?.status != ManualUploadJob.FAILED) return 0
+        return dismiss(id)
+    }
+
+    @Query("SELECT * FROM manual_upload_jobs WHERE serverUrl = :serverUrl AND accountId = :accountId AND operationId = :operationId ORDER BY createdAt, id")
+    suspend fun operation(serverUrl: String, accountId: String, operationId: String): List<ManualUploadJob>
+
+    @Query("SELECT DISTINCT operationId FROM manual_upload_jobs WHERE serverUrl = :serverUrl AND accountId = :accountId")
+    suspend fun operationIds(serverUrl: String, accountId: String): List<String>
+
+    /** Проверка всей группы и удаление выполняются атомарно, включая полностью отменённые операции. */
+    @Transaction
+    suspend fun dismissCompletedOperation(serverUrl: String, accountId: String, operationId: String): List<ManualUploadJob> {
+        val jobs = operation(serverUrl, accountId, operationId)
+        if (jobs.isEmpty() || jobs.any { it.status !in setOf(ManualUploadJob.COMPLETED, ManualUploadJob.CANCELLED) }) return emptyList()
+        jobs.forEach { dismiss(it.id) }
+        return jobs
+    }
 
     @Query("UPDATE manual_upload_jobs SET status = :status, error = :error WHERE id = :id AND status NOT IN ('COMPLETED','CANCELLED')")
     suspend fun setStatus(id: String, status: String, error: String? = null): Int

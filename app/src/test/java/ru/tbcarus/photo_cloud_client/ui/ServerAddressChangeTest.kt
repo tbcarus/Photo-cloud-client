@@ -44,7 +44,7 @@ class ServerAddressChangeTest {
     private val control = TransferControl()
     private val manual = ManualUploadJob("job", old, "alice", "content://file", "one.bin", 100,
         null, 1, 7, false, checksum = "abc", sessionRequestId = "request", confirmedOffset = 40,
-        status = ManualUploadJob.RUNNING, createdAt = 123)
+        status = ManualUploadJob.RUNNING, createdAt = 123, destinationName = "Trip", destinationPath = listOf(1, 7), operationId = java.util.UUID.randomUUID().toString())
     private val session = UploadSessionRecord("request", old, "alice", "MANUAL", "job", "content://file",
         7, "one.bin", 100, 1, false, "abc", "server-session", 40)
     private val source = BackupSource(1, "source", "content://tree", "local", "remote", 9,

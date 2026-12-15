@@ -209,7 +209,7 @@ class ResumableUploadS1SmokeTest {
             upload.manualSource = ManualUploadSource(manualDocs)
             val manualJob = ManualUploadJob(UUID.randomUUID().toString(), baseUrl, account.accountId,
                 manualUri.toString(), "a4-manual.bin", manualBytes.size.toLong(), "application/octet-stream",
-                2, rootId, true, manualChecksum, UUID.randomUUID().toString(), status = ManualUploadJob.RUNNING)
+                2, rootId, true, manualChecksum, UUID.randomUUID().toString(), status = ManualUploadJob.RUNNING, operationId = java.util.UUID.randomUUID().toString())
             var manualResult: ResumableResult = ResumableResult.Retry
             repeat(20) {
                 if (manualResult !is ResumableResult.Complete) {

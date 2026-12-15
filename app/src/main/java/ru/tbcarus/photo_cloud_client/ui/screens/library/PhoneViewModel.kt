@@ -104,7 +104,7 @@ class PhoneViewModel @Inject constructor(
                 }
                 check(accounts.current() == owner) { "Аккаунт изменился" }
                 preferences.saveManualDestination(owner.serverUrl, owner.accountId, current.path.map { it.id })
-                queue.enqueue(UploadDestination(parent.id, parent.isRoot), current.uris, owner)
+                queue.enqueue(UploadDestination(parent.id, parent.isRoot, parent.name, current.path.map { it.id }), current.uris, owner)
                 mutable.value = PhoneUploadState(message = "Добавлено в очередь: ${phoneFileCount(current.uris.size)}")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { mutable.value = mutable.value.copy(busy = false, error = e.message) }

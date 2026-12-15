@@ -201,7 +201,7 @@ class ResumableUploadTest {
         val requestId = UUID.randomUUID().toString()
         val job = ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
             uri.toString(), "manual.bin", bytes.size.toLong(), "application/octet-stream", 2, 7, false,
-            checksum, requestId, status = ManualUploadJob.RUNNING)
+            checksum, requestId, status = ManualUploadJob.RUNNING, operationId = java.util.UUID.randomUUID().toString())
         db.manualUploadDao().insert(listOf(job))
         advanceClockAfterPatch = true
         assertEquals(ResumableResult.Progress, uploader.manual(job, WorkBudget(SyncClock { clockMs.get() }, 1), { false },
@@ -230,7 +230,7 @@ class ResumableUploadTest {
         val requestId = UUID.randomUUID().toString()
         val job = ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
             uri.toString(), "manual.bin", bytes.size.toLong(), "application/octet-stream", 2, 7, false,
-            checksum, requestId, status = ManualUploadJob.RUNNING)
+            checksum, requestId, status = ManualUploadJob.RUNNING, operationId = java.util.UUID.randomUUID().toString())
         loseCreate = true
         assertEquals(ResumableResult.Retry, uploader.manual(job, WorkBudget.UNLIMITED, { false }, { }))
         losePatch = true

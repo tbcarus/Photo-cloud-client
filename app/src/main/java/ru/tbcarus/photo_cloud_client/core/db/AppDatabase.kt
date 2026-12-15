@@ -38,7 +38,7 @@ import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
         MediaFile::class, BackupSource::class, BackupFolder::class, BackupFile::class,
         CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 @TypeConverters(AppDatabase.Converters::class)
@@ -57,6 +57,12 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun cameraCheckDao(): CameraCheckDao
 
     class Converters {
+        @TypeConverter
+        fun fromFolderPath(path: List<Long>): String = path.joinToString(",")
+
+        @TypeConverter
+        fun toFolderPath(value: String): List<Long> = if (value.isEmpty()) emptyList() else value.split(',').map(String::toLong)
+
         @TypeConverter
         fun fromMediaCollection(collection: MediaCollection): String = collection.name
 

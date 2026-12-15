@@ -56,16 +56,27 @@ class ManualUploadQueue @Inject constructor(
         jobs.filter { it.serverUrl == account?.serverUrl && it.accountId == account.accountId }
     }
 
-    /** Разрешения закрепляются до записи заданий; каждый файл затем живёт независимо от экрана. */
-    suspend fun enqueue(destination: UploadDestination, uris: List<Uri>, expectedAccount: BackupAccount? = null) = withContext(Dispatchers.IO) {
-        transferControl.run { enqueueMutex.withLock { persist(destination, uris, expectedAccount) } }
+    fun observeOperations(): Flow<List<ManualUploadOperation>> = combine(dao.observeAll(), accounts.observe()) { jobs, account ->
+        manualUploadOperations(jobs, account)
     }
 
-    private suspend fun persist(destination: UploadDestination, uris: List<Uri>, expectedAccount: BackupAccount?) {
+    /** Один вызов — одна операция; UUID создаётся до формирования файловых заданий. */
+    suspend fun enqueue(destination: UploadDestination, uris: List<Uri>, expectedAccount: BackupAccount? = null) =
+        enqueue(uris.map { ManualUploadInput(it, destination) }, expectedAccount)
+
+    /** Индивидуальные назначения позволяют поставить дерево одной операцией без другой очереди. */
+    suspend fun enqueue(files: List<ManualUploadInput>, expectedAccount: BackupAccount? = null,
+                        operationId: UUID = UUID.randomUUID()) = withContext(Dispatchers.IO) {
+        transferControl.run { enqueueMutex.withLock { persist(files, expectedAccount, operationId) } }
+    }
+
+    private suspend fun persist(files: List<ManualUploadInput>, expectedAccount: BackupAccount?, operationId: UUID) {
         val account = checkNotNull(accounts.current()) { "Войдите в аккаунт для загрузки" }
         check(expectedAccount == null || account == expectedAccount) { "Аккаунт изменился. Повторите выбор файлов." }
         val firstOrder = maxOf(System.currentTimeMillis(), (dao.latestCreatedAt() ?: 0L) + 1L)
-        val jobs = uris.mapIndexed { index, uri ->
+        val jobs = files.mapIndexed { index, input ->
+            val uri = input.uri
+            val destination = input.destination
             val permission = try { documents.persistRead(uri); null } catch (e: Exception) { "Нет постоянного доступа к файлу" }
             val file = documents.describe(uri)
             ManualUploadJob(
@@ -73,6 +84,7 @@ class ManualUploadQueue @Inject constructor(
                 uri = uri.toString(), name = file.name ?: uri.lastPathSegment ?: "?", size = file.size,
                 mimeType = file.mimeType, lastModified = documents.lastModified(uri),
                 folderId = destination.folderId, isRoot = destination.isRoot,
+                operationId = operationId.toString(), destinationName = destination.name, destinationPath = destination.path.toList(),
                 status = if (permission == null && file.name != null) ManualUploadJob.QUEUED else ManualUploadJob.FAILED,
                 error = permission ?: if (file.name == null) TransferManager.NO_NAME else null,
                 createdAt = firstOrder + index
@@ -92,10 +104,33 @@ class ManualUploadQueue @Inject constructor(
     }
 
     suspend fun dismiss(id: String) = enqueueMutex.withLock {
+        val account = accounts.current() ?: return@withLock
         val job = dao.get(id) ?: return@withLock
-        if (dao.dismiss(id) == 0) return@withLock
-        if (dao.countUri(job.uri) == 0) {
-            try { documents.releaseRead(Uri.parse(job.uri)) } catch (_: Exception) { }
+        if (job.serverUrl != account.serverUrl || job.accountId != account.accountId) return@withLock
+        if (job.status == ManualUploadJob.FAILED) {
+            if (dao.dismissFailed(id) > 0) releaseUnused(listOf(job))
+        } else {
+            releaseUnused(dao.dismissCompletedOperation(account.serverUrl, account.accountId, job.operationId))
+        }
+    }
+
+    suspend fun dismissOperation(operationId: String) = enqueueMutex.withLock {
+        val account = accounts.current() ?: return@withLock
+        releaseUnused(dao.dismissCompletedOperation(account.serverUrl, account.accountId, operationId))
+    }
+
+    suspend fun dismissCompletedOperations() = enqueueMutex.withLock {
+        val account = accounts.current() ?: return@withLock
+        dao.operationIds(account.serverUrl, account.accountId).forEach { operationId ->
+            releaseUnused(dao.dismissCompletedOperation(account.serverUrl, account.accountId, operationId))
+        }
+    }
+
+    private suspend fun releaseUnused(jobs: List<ManualUploadJob>) {
+        jobs.distinctBy { it.uri }.forEach { job ->
+            if (dao.countUri(job.uri) == 0) {
+                try { documents.releaseRead(Uri.parse(job.uri)) } catch (_: Exception) { }
+            }
         }
     }
 

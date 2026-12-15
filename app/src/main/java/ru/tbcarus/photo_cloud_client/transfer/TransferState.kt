@@ -8,7 +8,10 @@ enum class TransferKind { DOWNLOAD, UPLOAD }
 data class TransferIssue(val name: String, val reason: String)
 
 /** Папка Server, в которую загружаются файлы. Запоминается в начале операции. */
-data class UploadDestination(val folderId: Long, val isRoot: Boolean)
+data class UploadDestination(
+    val folderId: Long, val isRoot: Boolean,
+    val name: String? = null, val path: List<Long> = emptyList()
+)
 
 sealed interface TransferState {
     data object Idle : TransferState

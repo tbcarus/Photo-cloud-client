@@ -17,7 +17,7 @@ class ActivitySummaryTest {
         CameraCheckView(CameraCheck(runId = "test", state = state, stage = CameraCheckStage.DONE,
             serverUrl = "http://test/", accountId = "test", startedAt = 1, deferred = deferred, error = error), CameraCheckCounts())
     private fun job(status: String) = ManualUploadJob(status, "http://test/", "test", "content://test", "file",
-        1, "image/jpeg", null, 1, false, status = status)
+        1, "image/jpeg", null, 1, false, status = status, operationId = java.util.UUID.randomUUID().toString())
     private fun source(state: RegistrationState = RegistrationState.ACTIVE, access: SourceAccess = SourceAccess.AVAILABLE) =
         BackupSource(1, "test", "content://test", "Pictures", "Pictures", 1, "http://test/", "test", state, null, access, 1)
     private fun folders(vararg sources: BackupSource) = FolderBackupUiState(account = BackupAccount("http://test/", "test"),

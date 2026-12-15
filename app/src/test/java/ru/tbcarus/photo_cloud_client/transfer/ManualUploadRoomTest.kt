@@ -25,7 +25,7 @@ class ManualUploadRoomTest {
         val requestId = UUID.randomUUID().toString()
         val jobs = (1..2).map { index ->
             ManualUploadJob(UUID.randomUUID().toString(), "http://server/", "alice", "content://file/$index",
-                "file$index.jpg", 123, "image/jpeg", 42, 7, false, createdAt = index.toLong())
+                "file$index.jpg", 123, "image/jpeg", 42, 7, false, createdAt = index.toLong(), operationId = java.util.UUID.randomUUID().toString())
         }
         val db = AppDatabase.build(context, dbName)
         db.manualUploadDao().insert(jobs)
@@ -66,7 +66,7 @@ class ManualUploadRoomTest {
         val dbName = "manual-cancel-${UUID.randomUUID()}.db"
         val db = AppDatabase.build(context, dbName)
         val row = ManualUploadJob(UUID.randomUUID().toString(), "http://server/", "alice",
-            "content://test/1", "file.jpg", 5, "image/jpeg", null, 7, false)
+            "content://test/1", "file.jpg", 5, "image/jpeg", null, 7, false, operationId = java.util.UUID.randomUUID().toString())
         try {
             db.manualUploadDao().insert(listOf(row))
             assertEquals(1, db.manualUploadDao().cancelUnstarted(row.id))

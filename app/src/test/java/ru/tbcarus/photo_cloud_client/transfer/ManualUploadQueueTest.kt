@@ -104,7 +104,7 @@ class ManualUploadQueueTest {
             val jobs = data.keys.mapIndexed { index, uri ->
                 ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId, uri,
                     if (index == 0) "one.jpg" else "two.jpg", 3, "image/jpeg", 1, 7, false,
-                    createdAt = index.toLong())
+                    createdAt = index.toLong(), operationId = java.util.UUID.randomUUID().toString())
             }
             db.manualUploadDao().insert(jobs)
             assertFalse(queue.run(WorkBudget.UNLIMITED))
@@ -154,7 +154,7 @@ class ManualUploadQueueTest {
             val queue = ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote, resumable,
                 Mockito.mock(ManualUploadScheduler::class.java))
             val jobs = (1..2).map { n -> ManualUploadJob("job$n", account.serverUrl, account.accountId,
-                "content://test/$n.jpg", "$n.jpg", 3, "image/jpeg", 1, 7, false, checksum = checksum, createdAt = n.toLong()) }
+                "content://test/$n.jpg", "$n.jpg", 3, "image/jpeg", 1, 7, false, checksum = checksum, createdAt = n.toLong(), operationId = java.util.UUID.randomUUID().toString()) }
             db.manualUploadDao().insert(jobs)
             try { control.run { queue.run(WorkBudget.UNLIMITED) }; org.junit.Assert.fail() }
             catch (_: TransferControl.Stopped) { }
@@ -182,7 +182,7 @@ class ManualUploadQueueTest {
                 Mockito.mock(TransferRemote::class.java), resumable, Mockito.mock(ManualUploadScheduler::class.java))
             val jobs = listOf(null, SyncConfig.RESUMABLE_MAX_BYTES + 1).mapIndexed { index, size ->
                 ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
-                    "content://test/$index", "file$index", size, null, null, 7, false, createdAt = index.toLong())
+                    "content://test/$index", "file$index", size, null, null, 7, false, createdAt = index.toLong(), operationId = java.util.UUID.randomUUID().toString())
             }
             db.manualUploadDao().insert(jobs)
             assertFalse(queue.run(WorkBudget.UNLIMITED))
@@ -228,7 +228,7 @@ class ManualUploadQueueTest {
             val queue = ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote, resumable,
                 Mockito.mock(ManualUploadScheduler::class.java))
             val job = ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
-                uri.toString(), "small.jpg", bytes.size.toLong(), "image/jpeg", null, 7, false)
+                uri.toString(), "small.jpg", bytes.size.toLong(), "image/jpeg", null, 7, false, operationId = java.util.UUID.randomUUID().toString())
             db.manualUploadDao().insert(listOf(job))
             assertTrue(queue.run(WorkBudget.UNLIMITED))
             assertEquals(ManualUploadJob.UNCERTAIN, db.manualUploadDao().get(job.id)?.status)
@@ -259,7 +259,7 @@ class ManualUploadQueueTest {
                 Mockito.mock(ManualUploadScheduler::class.java))
             val jobs = (1..2).map {
                 ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
-                    uri.toString(), "file$it", 5, null, null, 7, false, status = ManualUploadJob.COMPLETED)
+                    uri.toString(), "file$it", 5, null, null, 7, false, status = ManualUploadJob.COMPLETED, operationId = java.util.UUID.randomUUID().toString())
             }
             db.manualUploadDao().insert(jobs)
             queue.dismiss(jobs[0].id)

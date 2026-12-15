@@ -691,7 +691,7 @@ class LibraryViewModel @Inject constructor(
     fun uploadDestination(): UploadDestination? {
         val state = _uiState.value
         val folder = state.currentFolder ?: return null
-        return if (state.canUpload) UploadDestination(folder.id, folder.isRoot) else null
+        return if (state.canUpload) UploadDestination(folder.id, folder.isRoot, folder.name, state.path.map { it.id }) else null
     }
 
     fun uploadFiles(destination: UploadDestination, uris: List<Uri>) {
