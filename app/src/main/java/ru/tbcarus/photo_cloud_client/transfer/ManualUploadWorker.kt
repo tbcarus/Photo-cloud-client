@@ -18,7 +18,8 @@ class ManualUploadWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val queue: ManualUploadQueue,
-    private val clock: SyncClock
+    private val clock: SyncClock,
+    private val folders: FolderUploadPreparer
 ) : CoroutineWorker(context, params) {
     @javax.inject.Inject @JvmField var transferControl: TransferControl = TransferControl()
 
@@ -29,7 +30,10 @@ class ManualUploadWorker @AssistedInject constructor(
     }
 
     private suspend fun doWorkActive(): Result = try {
-        if (queue.run(WorkBudget(clock))) Result.retry() else Result.success()
+        val budget = WorkBudget(clock)
+        val pendingFolders = folders.run(budget)
+        val pendingFiles = queue.run(budget)
+        if (pendingFolders || pendingFiles) Result.retry() else Result.success()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

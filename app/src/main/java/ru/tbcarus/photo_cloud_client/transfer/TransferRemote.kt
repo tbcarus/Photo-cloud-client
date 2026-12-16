@@ -48,6 +48,9 @@ open class TransferRemote @Inject constructor(
         private const val BUFFER_SIZE = 64 * 1024
     }
 
+    open suspend fun root(): RemoteResult<FolderDto> =
+        request { apiServiceFactory.authFolderService().getRoot() }
+
     open suspend fun children(folderId: Long): RemoteResult<List<FolderDto>> =
         request { apiServiceFactory.authFolderService().getChildren(folderId) }
 
@@ -55,7 +58,8 @@ open class TransferRemote @Inject constructor(
         request { apiServiceFactory.authFileService().getFiles(folderId, page, FILES_PAGE_SIZE, null) }
 
     open suspend fun createFolder(parentId: Long, name: String): RemoteResult<FolderDto> =
-        request { apiServiceFactory.authFolderService().createFolder(CreateFolderRequest(parentId, name)) }
+        // Повтор создания выполняется только после сверки каталога в подготовке.
+        request { apiServiceFactory.authFolderService(retryOnConnectionFailure = false).createFolder(CreateFolderRequest(parentId, name)) }
 
     open suspend fun upload(folderId: Long, name: String, body: RequestBody): RemoteResult<FileItemDto> {
         val file = MultipartBody.Part.createFormData("file", name, body)

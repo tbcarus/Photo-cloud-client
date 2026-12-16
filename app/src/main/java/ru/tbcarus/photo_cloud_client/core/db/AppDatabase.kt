@@ -36,9 +36,9 @@ import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
 @Database(
     entities = [
         MediaFile::class, BackupSource::class, BackupFolder::class, BackupFile::class,
-        CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class
+        CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class, ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparation::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = true
 )
 @TypeConverters(AppDatabase.Converters::class)
@@ -49,6 +49,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun mediaFileDao(): MediaFileDao
     abstract fun uploadSessionDao(): UploadSessionDao
     abstract fun manualUploadDao(): ManualUploadDao
+    abstract fun folderUploadDao(): ru.tbcarus.photo_cloud_client.transfer.FolderUploadDao
 
     abstract fun backupSourceDao(): BackupSourceDao
 

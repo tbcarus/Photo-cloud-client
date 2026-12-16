@@ -62,7 +62,8 @@ class LibraryViewModel @Inject constructor(
     private val sources: BackupSourceRepository,
     private val externalFiles: ExternalFiles,
     private val preferences: ServerPreferences,
-    private val manualQueue: ManualUploadQueue? = null
+    private val manualQueue: ManualUploadQueue? = null,
+    private val folderUploads: ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparer? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
@@ -217,6 +218,9 @@ class LibraryViewModel @Inject constructor(
 
     /** Ручная передача живёт дольше экрана: состояние берётся у [TransferManager]. */
     val transferState: StateFlow<TransferState> = transfers.state
+    private val _folderPreparations = MutableStateFlow<List<ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparation>>(emptyList())
+    val folderPreparations = _folderPreparations.asStateFlow()
+
     private val _manualUploads = MutableStateFlow<List<ManualUploadJob>>(emptyList())
     val manualUploads: StateFlow<List<ManualUploadJob>> = _manualUploads.asStateFlow()
 
@@ -257,6 +261,17 @@ class LibraryViewModel @Inject constructor(
                 // Позднее чтение настройки не должно отменять уже сделанный выбор.
                 if (isCamera !in viewModeChosen) (if (isCamera) _cameraViewMode else _viewMode).value = saved
             }
+        }
+        folderUploads?.let { preparation ->
+            viewModelScope.launch { preparation.observe().collect { rows ->
+                val previous = _folderPreparations.value.associateBy { it.operationId }
+                _folderPreparations.value = rows
+                val state = _uiState.value
+                if (state.status == LibraryStatus.Content && rows.any {
+                        it.state == "COMPLETED" && previous[it.operationId]?.state != "COMPLETED" &&
+                            it.folderId == state.currentFolder?.id && context?.baseUrl == it.serverUrl && context?.user == it.accountId
+                    }) refresh()
+            } }
         }
         manualQueue?.let { queue ->
             viewModelScope.launch {
@@ -705,8 +720,22 @@ class LibraryViewModel @Inject constructor(
 
     fun dismissManualUpload(id: String) { viewModelScope.launch { manualQueue?.dismiss(id) } }
 
-    fun uploadFolder(destination: UploadDestination, treeUri: Uri) {
-        transfers.uploadFolder(destination, treeUri)
+    fun cancelFolderPreparation(id: String) { viewModelScope.launch { folderUploads?.cancel(id) } }
+    fun retryFolderPreparation(id: String) { viewModelScope.launch { folderUploads?.retry(id) } }
+
+    fun folderUploadAccount(): ru.tbcarus.photo_cloud_client.backup.BackupAccount? {
+        val session = context ?: return null
+        val user = session.user ?: return null
+        return ru.tbcarus.photo_cloud_client.backup.BackupAccount(session.baseUrl, user)
+    }
+
+    fun uploadFolder(destination: UploadDestination, treeUri: Uri,
+                     expectedAccount: ru.tbcarus.photo_cloud_client.backup.BackupAccount? = null) {
+        viewModelScope.launch {
+            try { checkNotNull(folderUploads).enqueue(destination, treeUri, expectedAccount) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(notice = e.message ?: "Не удалось сохранить подготовку папки") } }
+        }
     }
 
     /**

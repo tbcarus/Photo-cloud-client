@@ -67,7 +67,8 @@ class ResumableUploadTest {
     private var onPatch: () -> Unit = {}
     private lateinit var uploader: ResumableUpload
     private var account = BackupAccount("http://localhost/", "user-1")
-    private val checksum = "a".repeat(64)
+    private var checksum = "a".repeat(64)
+    private var receivedDigest: java.security.MessageDigest? = null
     private val sessionId = UUID.randomUUID().toString()
     private val offset = AtomicLong()
     private val patches = mutableListOf<Int>()
@@ -94,7 +95,7 @@ class ResumableUploadTest {
     private var challengePatch = false
     private var completed = false
     private var finalizing = false
-    private val bytes = ByteArray(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt() + 3) { (it % 251).toByte() }
+    private var bytes = ByteArray(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt() + 3) { (it % 251).toByte() }
 
     @Before fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Application>()
@@ -134,7 +135,66 @@ class ResumableUploadTest {
 
     @After fun tearDown() {
         server.shutdown()
+        while (server.takeRequest(1, TimeUnit.MILLISECONDS) != null) { }
         db.close()
+        bytes = ByteArray(0)
+    }
+
+    @Test fun preparedFolderUsesManualQueueForActualFileOver50MiBAndRejectsOver20GiB() = runBlocking {
+        bytes = ByteArray(SyncConfig.MULTIPART_MAX_BYTES.toInt() + 3) { (it % 251).toByte() }
+        checksum = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        receivedDigest = java.security.MessageDigest.getInstance("SHA-256")
+        val tree = Uri.parse("content://manual/tree/trip")
+        val docs = object : LocalDocuments(ApplicationProvider.getApplicationContext()) {
+            override fun persistRead(uri: Uri) = Unit
+            override fun hasPersistedRead(uri: Uri) = true
+            override fun treeName(treeUri: Uri) = "Trip"
+            override fun children(treeUri: Uri, parentId: String) = listOf(
+                ru.tbcarus.photo_cloud_client.transfer.DocumentRow("large", "large.bin", "application/octet-stream", bytes.size.toLong(), 0, 2),
+                ru.tbcarus.photo_cloud_client.transfer.DocumentRow("huge", "huge.bin", "application/octet-stream", SyncConfig.RESUMABLE_MAX_BYTES + 1, 0, 2))
+            override fun describe(uri: Uri) = if (uri.lastPathSegment == "huge")
+                LocalFile(uri, "huge.bin", SyncConfig.RESUMABLE_MAX_BYTES + 1, "application/octet-stream")
+                else LocalFile(uri, "large.bin", bytes.size.toLong(), "application/octet-stream")
+            override fun lastModified(uri: Uri): Long? = 2
+            override fun open(uri: Uri): InputStream {
+                check(uri.lastPathSegment != "huge")
+                return ByteArrayInputStream(bytes)
+            }
+            override fun openAt(uri: Uri, offset: Long): InputStream {
+                check(uri.lastPathSegment != "huge")
+                openedOffsets += offset
+                return ByteArrayInputStream(bytes, offset.toInt(), bytes.size - offset.toInt())
+            }
+        }
+        val remote = object : ru.tbcarus.photo_cloud_client.transfer.TransferRemote(api) {
+            override suspend fun root() = ru.tbcarus.photo_cloud_client.transfer.RemoteResult.Success(
+                ru.tbcarus.photo_cloud_client.api.models.FolderDto(1, null, "Root", "ROOT"))
+            override suspend fun children(folderId: Long) = ru.tbcarus.photo_cloud_client.transfer.RemoteResult.Success(
+                if (folderId == 1L) listOf(ru.tbcarus.photo_cloud_client.api.models.FolderDto(7, 1, "Trip", "USER")) else emptyList())
+            override suspend fun files(folderId: Long, page: Int) = ru.tbcarus.photo_cloud_client.transfer.RemoteResult.Success(
+                ru.tbcarus.photo_cloud_client.api.models.FilePageDto())
+        }
+        `when`(accounts.observe()).thenReturn(kotlinx.coroutines.flow.flowOf(account))
+        uploader.manualSource = ManualUploadSource(docs)
+        uploader.manualJobs = db.manualUploadDao()
+        val scheduler = mock(ru.tbcarus.photo_cloud_client.transfer.ManualUploadScheduler::class.java)
+        val queue = ru.tbcarus.photo_cloud_client.transfer.ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote,
+            uploader, scheduler, db.folderUploadDao())
+        val preparation = ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparer(db.folderUploadDao(), accounts, docs,
+            remote, queue, scheduler, ru.tbcarus.photo_cloud_client.transfer.TransferControl())
+        val id = preparation.enqueue(ru.tbcarus.photo_cloud_client.transfer.UploadDestination(1, true, "Root", listOf(1)), tree)
+        assertEquals(false, preparation.run(WorkBudget.UNLIMITED))
+        org.mockito.Mockito.clearInvocations(wifi)
+        assertEquals(false, queue.run(WorkBudget.UNLIMITED))
+        val jobs = db.manualUploadDao().operation(account.serverUrl, account.accountId, id)
+        assertEquals(ManualUploadJob.COMPLETED, jobs[0].status)
+        assertEquals(ManualUploadJob.FAILED, jobs[1].status)
+        assertTrue(jobs[1].error!!.contains("FILE_TOO_LARGE"))
+        assertEquals(bytes.size.toLong(), offset.get())
+        assertEquals(checksum, receivedDigest!!.digest().joinToString("") { "%02x".format(it) })
+        assertEquals(1, creates.get())
+        org.mockito.Mockito.verify(wifi, org.mockito.Mockito.never()).current()
+        Unit
     }
 
     @Test fun lostPatchAndCompleteResponsesResumeFromServerOffset() = runBlocking {
@@ -603,6 +663,13 @@ class ResumableUploadTest {
                 }
                 assertEquals(offset.get().toString(), request.getHeader("Upload-Offset"))
                 val length = request.body.size.toInt()
+                receivedDigest?.let { digest ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (!request.body.exhausted()) {
+                        val count = request.body.read(buffer)
+                        digest.update(buffer, 0, count)
+                    }
+                }
                 patches.add(length)
                 offset.addAndGet(length.toLong())
                 onPatch()

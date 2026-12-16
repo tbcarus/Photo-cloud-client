@@ -143,6 +143,17 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun folderSelectionCapturesDestinationPathAndAccount() {
+        repository.setChildren(root, alpha)
+        repository.setChildren(alpha, nested)
+        opened().openFolder(alpha)
+        viewModel.openFolder(nested)
+        assertEquals(ru.tbcarus.photo_cloud_client.transfer.UploadDestination(5, false, "Nested", listOf(1, 3, 5)),
+            viewModel.uploadDestination())
+        assertEquals(BackupAccount(SERVER_A, "alice"), viewModel.folderUploadAccount())
+    }
+
+    @Test
     fun backupSourceOpensByIdWithRealBreadcrumbsAndManagedMetadata() {
         val auto = FolderDto(7, root.id, "AutoUploads", "AUTO_UPLOADS")
         val destination = FolderDto(8, auto.id, "Новое имя", "USER", backupSource = "uuid")

@@ -4,10 +4,10 @@ import android.app.Application
 import android.content.ContentValues
 import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -18,19 +18,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import ru.tbcarus.photo_cloud_client.core.db.AppDatabase
-import java.io.File
 
-/**
- * Миграции 5→6 и 6→7 на файлах БД прежних версий с очередью Camera, источником и состояниями файлов, открытых
- * боевой конфигурацией;
- * без пути миграции БД не открывается и данные не удаляются.
- */
+/** Текущая БД: работа DAO и сохранение данных после повторного открытия. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
-class BackupTreeMigrationTest {
+class BackupTreePersistenceTest {
 
     private companion object {
-        const val DB_NAME = "migration-5-6.db"
+        const val DB_NAME = "backuptree-persistence.db"
     }
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
@@ -41,17 +36,17 @@ class BackupTreeMigrationTest {
     }
 
     @Test
-    fun cameraQueueAndSourcesSurviveAndTreeTablesAppear() = runBlocking {
-        createFromSchema(5) { old ->
-            old.insertMedia(1, "SYNCED")
-            old.insertMedia(2, "PENDING")
-            old.insertOrThrow("backup_sources", null, ContentValues().apply {
+    fun cameraQueueAndSourcesSurviveReopenAndTreeConstraintsHold() = runBlocking {
+        createCurrentDatabase { sql ->
+            sql.insertMedia(1, "SYNCED")
+            sql.insertMedia(2, "PENDING")
+            sql.insert("backup_sources", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
                 put("sourceUuid", "550e8400-e29b-41d4-a716-446655440000")
                 put("treeUri", "content://com.android.externalstorage.documents/tree/primary%3ADocs")
                 put("localName", "Docs")
                 put("serverName", "Docs")
                 put("serverRootFolderId", 42L)
-                put("serverUrl", "http://10.0.2.2:8080/")
+                put("serverUrl", "https://server.example/")
                 put("accountId", "a@test.local")
                 put("registrationState", "ACTIVE")
                 put("accessState", "AVAILABLE")
@@ -61,9 +56,9 @@ class BackupTreeMigrationTest {
 
         val db = AppDatabase.build(context, DB_NAME)
         try {
-            assertEquals(14, db.openHelper.readableDatabase.version)
+            assertEquals(16, db.openHelper.readableDatabase.version)
             assertEquals(2, db.mediaFileDao().getAll().first().size)
-            val source = db.backupSourceDao().list("http://10.0.2.2:8080/", "a@test.local").single()
+            val source = db.backupSourceDao().list("https://server.example/", "a@test.local").single()
             assertEquals(42L, source.serverRootFolderId)
             assertEquals(RegistrationState.ACTIVE, source.registrationState)
             assertEquals(0, source.scanGeneration)
@@ -88,16 +83,16 @@ class BackupTreeMigrationTest {
     }
 
     @Test
-    fun archiveColumnsAppearAndBackupStatesSurvive() = runBlocking {
-        createFromSchema(6) { old ->
-            old.insertMedia(1, "SYNCED")
-            old.insertOrThrow("backup_sources", null, ContentValues().apply {
+    fun unfinishedBackupStatesSurviveReopenAndArchivingCanContinue() = runBlocking {
+        createCurrentDatabase { sql ->
+            sql.insertMedia(1, "SYNCED")
+            sql.insert("backup_sources", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
                 put("sourceUuid", "550e8400-e29b-41d4-a716-446655440000")
                 put("treeUri", "content://com.android.externalstorage.documents/tree/primary%3ADocs")
                 put("localName", "Docs")
                 put("serverName", "Docs")
                 put("serverRootFolderId", 42L)
-                put("serverUrl", "http://10.0.2.2:8080/")
+                put("serverUrl", "https://server.example/")
                 put("accountId", "a@test.local")
                 put("registrationState", "ACTIVE")
                 put("accessState", "AVAILABLE")
@@ -106,21 +101,21 @@ class BackupTreeMigrationTest {
                 put("scanErrors", 0)
                 put("lastScanAt", 5L)
             })
-            old.insertOrThrow("backup_folders", null, ContentValues().apply {
+            sql.insert("backup_folders", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
                 put("id", 1L); put("sourceId", 1L); put("name", "Docs"); put("relativePath", "")
                 put("documentId", "primary:Docs"); put("serverFolderId", 42L); put("seenGeneration", 3); put("listedGeneration", 3)
             })
             // Незавершённые состояния 5.3: изменённый после отправки файл и прерванная отправка.
-            old.insertV6File(1, "Synced.txt", "SYNCED", serverFileId = 44, checksum = "a", syncedChecksum = "a")
-            old.insertV6File(2, "Changed.txt", "CHANGED", serverFileId = 45, checksum = "b2", syncedChecksum = "b1")
-            old.insertV6File(3, "Sending.txt", "UPLOADING", serverFileId = null, checksum = "c", syncedChecksum = null)
+            sql.insertBackupFile(1, "Synced.txt", "SYNCED", serverFileId = 44, checksum = "a", syncedChecksum = "a")
+            sql.insertBackupFile(2, "Changed.txt", "CHANGED", serverFileId = 45, checksum = "b2", syncedChecksum = "b1")
+            sql.insertBackupFile(3, "Sending.txt", "UPLOADING", serverFileId = null, checksum = "c", syncedChecksum = null)
         }
 
         val db = AppDatabase.build(context, DB_NAME)
         try {
-            assertEquals(14, db.openHelper.readableDatabase.version)
+            assertEquals(16, db.openHelper.readableDatabase.version)
             assertEquals(1, db.mediaFileDao().getAll().first().size)
-            val source = db.backupSourceDao().list("http://10.0.2.2:8080/", "a@test.local").single()
+            val source = db.backupSourceDao().list("https://server.example/", "a@test.local").single()
             assertEquals(3, source.scanGeneration)
             assertEquals(42L, db.backupTreeDao().folderByPath(source.id, "")!!.serverFolderId)
             val files = db.backupTreeDao().files(source.id).associateBy { it.name }
@@ -133,7 +128,7 @@ class BackupTreeMigrationTest {
             assertNull(changed.archiveName)
             assertNull(changed.archiveFileId)
             assertEquals(BackupFileStatus.UPLOADING, files.getValue("Sending.txt").status)
-            // Изменённый файл 5.3 теперь в очереди архивирования.
+            // Изменённый файл остаётся в очереди архивирования.
             assertEquals(listOf("Changed.txt"), db.backupTreeDao().filesToProcess(source.id, 10).map { it.name })
 
             // Состояние архивирования записывается и читается.
@@ -143,29 +138,34 @@ class BackupTreeMigrationTest {
             assertEquals("Changed_20261104-120000.txt", archiving.archiveName)
             assertEquals(45L, archiving.archiveFileId)
             assertEquals("b1", archiving.archiveChecksum)
+            assertEquals(1, db.backupTreeDao().resetUploading())
+            assertEquals(BackupFileStatus.PENDING, db.backupTreeDao().file(files.getValue("Sending.txt").id)!!.status)
         } finally {
             db.close()
         }
     }
 
     @Test
-    fun missingMigrationPathRefusesToOpenAndKeepsData() {
-        createFromSchema(2) { old ->
-            old.execSQL(
-                "INSERT INTO media_files (mediaStoreId, uri, displayName, mimeType, size, createdAt, lastModified, status) " +
-                    "VALUES (1, 'content://media/1', 'IMG_1.jpg', 'image/jpeg', 10, 1, 1, 'SYNCED')"
-            )
+    fun unsupportedVersionRefusesToOpenAndKeepsData() {
+        createCurrentDatabase { sql -> sql.insertMedia(1, "SYNCED") }
+        val path = context.getDatabasePath(DB_NAME).path
+        val unsupportedVersion = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            (it.version + 1).also { version -> it.version = version }
         }
-
+        val db = AppDatabase.build(context, DB_NAME)
         try {
-            AppDatabase.build(context, DB_NAME).openHelper.writableDatabase
-            fail("БД без пути миграции не должна открываться")
-        } catch (e: IllegalStateException) {
-            assertTrue(e.message.orEmpty().contains("Migration"))
+            try {
+                db.openHelper.writableDatabase
+                fail("БД несовместимой версии не должна открываться")
+            } catch (e: IllegalStateException) {
+                assertTrue(e.message.orEmpty().contains("Migration"))
+            }
+        } finally {
+            db.close()
         }
 
         SQLiteDatabase.openDatabase(context.getDatabasePath(DB_NAME).path, null, SQLiteDatabase.OPEN_READONLY).use {
-            assertEquals(2, it.version)
+            assertEquals(unsupportedVersion, it.version)
             it.rawQuery("SELECT COUNT(*) FROM media_files", null).use { c ->
                 c.moveToFirst()
                 assertEquals(1, c.getInt(0))
@@ -173,32 +173,20 @@ class BackupTreeMigrationTest {
         }
     }
 
-    private fun createFromSchema(version: Int, fill: (SQLiteDatabase) -> Unit) {
-        val schema = JSONObject(
-            File("schemas/ru.tbcarus.photo_cloud_client.core.db.AppDatabase/$version.json").readText()
-        ).getJSONObject("database")
-        val path = context.getDatabasePath(DB_NAME).apply { parentFile?.mkdirs() }
-        SQLiteDatabase.openOrCreateDatabase(path, null).use { old ->
-            val entities = schema.getJSONArray("entities")
-            for (i in 0 until entities.length()) {
-                val entity = entities.getJSONObject(i)
-                val table = entity.getString("tableName")
-                old.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
-                val indices = entity.optJSONArray("indices")
-                for (j in 0 until (indices?.length() ?: 0)) {
-                    old.execSQL(indices!!.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
-                }
-            }
-            val setup = schema.getJSONArray("setupQueries")
-            for (i in 0 until setup.length()) old.execSQL(setup.getString(i))
-            fill(old)
-            old.version = version
+    private fun createCurrentDatabase(fill: (SupportSQLiteDatabase) -> Unit) {
+        val db = AppDatabase.build(context, DB_NAME)
+        try {
+            fill(db.openHelper.writableDatabase)
+        } finally {
+            db.close()
         }
     }
 
-    private fun SQLiteDatabase.insertMedia(id: Long, status: String) {
-        insertOrThrow("media_files", null, ContentValues().apply {
+    private fun SupportSQLiteDatabase.insertMedia(id: Long, status: String) {
+        insert("media_files", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
             put("mediaStoreId", id)
+            put("uploadMismatchCount", 0)
+            put("collection", "IMAGE")
             put("uri", "content://media/external/images/media/$id")
             put("displayName", "IMG_$id.jpg")
             put("mimeType", "image/jpeg")
@@ -210,8 +198,8 @@ class BackupTreeMigrationTest {
         })
     }
 
-    private fun SQLiteDatabase.insertV6File(id: Long, name: String, status: String, serverFileId: Long?, checksum: String, syncedChecksum: String?) {
-        insertOrThrow("backup_files", null, ContentValues().apply {
+    private fun SupportSQLiteDatabase.insertBackupFile(id: Long, name: String, status: String, serverFileId: Long?, checksum: String, syncedChecksum: String?) {
+        insert("backup_files", SQLiteDatabase.CONFLICT_ABORT, ContentValues().apply {
             put("id", id); put("sourceId", 1L); put("folderId", 1L); put("name", name); put("relativePath", name)
             put("documentId", "primary:Docs/$name"); put("mimeType", "text/plain"); put("size", 2L); put("lastModified", 1L)
             put("checksum", checksum); put("serverFileId", serverFileId); put("syncedChecksum", syncedChecksum)

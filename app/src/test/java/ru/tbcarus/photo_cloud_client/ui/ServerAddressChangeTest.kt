@@ -47,6 +47,8 @@ class ServerAddressChangeTest {
         status = ManualUploadJob.RUNNING, createdAt = 123, destinationName = "Trip", destinationPath = listOf(1, 7), operationId = java.util.UUID.randomUUID().toString())
     private val session = UploadSessionRecord("request", old, "alice", "MANUAL", "job", "content://file",
         7, "one.bin", 100, 1, false, "abc", "server-session", 40)
+    private val preparation = FolderUploadPreparation("folder-operation", old, "alice", "content://tree", "Trip",
+        7, false, "Destination", listOf(1, 7), state = FolderUploadPreparation.PREPARING)
     private val source = BackupSource(1, "source", "content://tree", "local", "remote", 9,
         old, "alice", RegistrationState.ACTIVE, null, SourceAccess.AVAILABLE, 123, 2, 0, 100)
 
@@ -69,6 +71,8 @@ class ServerAddressChangeTest {
         db.uploadSessionDao().insert(session)
         db.uploadSessionDao().insert(session.copy(clientRequestId = "saf", sourceKind = "SAF", sourceId = "1", backupSource = "source"))
         db.backupSourceDao().insert(source)
+        db.folderUploadDao().insert(preparation)
+        db.folderUploadDao().insert(preparation.copy(operationId = "other-folder", accountId = "bob"))
     }
 
     @After fun close() { server.shutdown(); db.close(); Dispatchers.resetMain() }
@@ -88,6 +92,8 @@ class ServerAddressChangeTest {
         val url = "http://127.0.0.1:${server.port}/"
         assertEquals(listOf(1L, 7L), prefs.manualDestination(url, "alice"))
         assertEquals(manual.copy(serverUrl = url), db.manualUploadDao().get("job"))
+        assertEquals(preparation.copy(serverUrl = url), db.folderUploadDao().get(preparation.operationId))
+        assertEquals(old, db.folderUploadDao().get("other-folder")!!.serverUrl)
         assertEquals(old, db.manualUploadDao().get("other")!!.serverUrl)
         assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get("done")!!.status)
         assertEquals(session.copy(serverUrl = url), db.uploadSessionDao().get("request"))
@@ -164,6 +170,7 @@ class ServerAddressChangeTest {
         val interrupted = object : ServerAddressDao() {
             override suspend fun sources(oldUrl: String, newUrl: String, account: String) = Unit
             override suspend fun manual(oldUrl: String, newUrl: String, account: String) = Unit
+            override suspend fun folders(oldUrl: String, newUrl: String, account: String) = Unit
             override suspend fun sessions(oldUrl: String, newUrl: String, account: String) = Unit
             override suspend fun rebind(oldUrl: String, newUrl: String, account: String) {
                 if (commitFirst) real.rebind(oldUrl, newUrl, account)
@@ -179,6 +186,8 @@ class ServerAddressChangeTest {
         val url = "http://127.0.0.1:${server.port}/"
         assertEquals(url, BaseUrlProvider(restored).reload())
         assertEquals(manual.copy(serverUrl = url), db.manualUploadDao().get("job"))
+        assertEquals(preparation.copy(serverUrl = url), db.folderUploadDao().get(preparation.operationId))
+        assertEquals(old, db.folderUploadDao().get("other-folder")!!.serverUrl)
         assertEquals(session.copy(serverUrl = url), db.uploadSessionDao().get("request"))
         assertEquals(url, BaseUrlProvider(restored).reload())
     }
@@ -188,6 +197,7 @@ class ServerAddressChangeTest {
         assertEquals(manual, db.manualUploadDao().get("job"))
         assertEquals(session, db.uploadSessionDao().get("request"))
         assertEquals(source, db.backupSourceDao().get(1))
+        assertEquals(preparation, db.folderUploadDao().get(preparation.operationId))
     }
     private fun jwt(user: String, version: Int = 1): String = "e30." +
         Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$user","version":$version}""".toByteArray()) + ".test"

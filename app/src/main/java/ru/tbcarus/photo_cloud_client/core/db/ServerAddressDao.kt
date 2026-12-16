@@ -15,10 +15,14 @@ abstract class ServerAddressDao {
     @Query("UPDATE upload_sessions SET serverUrl = :newUrl WHERE serverUrl = :oldUrl AND accountId = :account AND sourceKind IN ('SAF', 'MANUAL')")
     protected abstract suspend fun sessions(oldUrl: String, newUrl: String, account: String)
 
+    @Query("UPDATE folder_upload_preparations SET serverUrl = :newUrl WHERE serverUrl = :oldUrl AND accountId = :account")
+    protected abstract suspend fun folders(oldUrl: String, newUrl: String, account: String)
+
     @Transaction
     open suspend fun rebind(oldUrl: String, newUrl: String, account: String) {
         sources(oldUrl, newUrl, account)
         manual(oldUrl, newUrl, account)
+        folders(oldUrl, newUrl, account)
         sessions(oldUrl, newUrl, account)
     }
 }

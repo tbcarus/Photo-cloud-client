@@ -35,6 +35,9 @@ object AppModule {
     fun provideUploadSessionDao(db: AppDatabase): UploadSessionDao = db.uploadSessionDao()
 
     @Provides
+    fun provideFolderUploadDao(db: AppDatabase): ru.tbcarus.photo_cloud_client.transfer.FolderUploadDao = db.folderUploadDao()
+
+    @Provides
     fun provideManualUploadDao(db: AppDatabase): ManualUploadDao = db.manualUploadDao()
 
     @Provides

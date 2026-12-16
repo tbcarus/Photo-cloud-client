@@ -149,10 +149,11 @@ class ApiServiceFactory @Inject constructor(
             }
             .build()
 
-    fun authFolderService(): FolderService {
+    fun authFolderService(retryOnConnectionFailure: Boolean = true): FolderService {
         val baseUrl = baseUrlProvider.baseUrl
         check(baseUrl.isNotBlank()) { "Server URL is not configured" }
-        return build(baseUrl, guarded(authClient)).create(FolderService::class.java)
+        return build(baseUrl, guarded(authClient.newBuilder().retryOnConnectionFailure(retryOnConnectionFailure).build()))
+            .create(FolderService::class.java)
     }
 
     fun authFolderService(network: Network): FolderService {

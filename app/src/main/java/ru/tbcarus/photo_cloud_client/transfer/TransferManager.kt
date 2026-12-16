@@ -130,7 +130,8 @@ class TransferManager internal constructor(
         }
     }
 
-    fun uploadFolder(destination: UploadDestination, treeUri: Uri): Boolean =
+    @Deprecated("Ручные папки запускаются через FolderUploadPreparer; оставлено для регрессионных тестов")
+    internal fun uploadFolder(destination: UploadDestination, treeUri: Uri): Boolean =
         launchOperation(TransferKind.UPLOAD) { id, session ->
             Upload(id, destination, session).run(documents.walk(treeUri), createRoot = true)
         }

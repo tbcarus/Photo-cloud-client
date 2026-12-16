@@ -1,0 +1,64 @@
+package ru.tbcarus.photo_cloud_client.transfer
+
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+/** Постоянная подготовка дерева; COMPLETED — файлы уже атомарно переданы ручной очереди. */
+@Entity(tableName = "folder_upload_preparations", indices = [Index(value = ["serverUrl", "accountId", "createdAt"])])
+data class FolderUploadPreparation(
+    @PrimaryKey val operationId: String,
+    val serverUrl: String,
+    val accountId: String,
+    val treeUri: String,
+    val sourceName: String,
+    val folderId: Long,
+    val isRoot: Boolean,
+    val destinationName: String?,
+    val destinationPath: List<Long>,
+    val state: String = QUEUED,
+    val error: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    // Отличает пустое дерево от операции с переданными файлами, в том числе после очистки очереди.
+    val fileCount: Int = 0
+) {
+    companion object {
+        const val QUEUED = "QUEUED"
+        const val PREPARING = "PREPARING"
+        const val WAITING = "WAITING"
+        const val FAILED = "FAILED"
+        const val COMPLETED = "COMPLETED"
+        const val CANCELLED = "CANCELLED"
+    }
+}
+
+@Dao
+abstract class FolderUploadDao {
+    @Insert abstract suspend fun insert(row: FolderUploadPreparation)
+    @Query("SELECT * FROM folder_upload_preparations ORDER BY createdAt, operationId")
+    abstract fun observeAll(): Flow<List<FolderUploadPreparation>>
+    @Query("SELECT state FROM folder_upload_preparations WHERE operationId = :id")
+    abstract fun observeState(id: String): Flow<String?>
+    @Query("SELECT * FROM folder_upload_preparations WHERE operationId = :id")
+    abstract suspend fun get(id: String): FolderUploadPreparation?
+    @Query("SELECT * FROM folder_upload_preparations WHERE serverUrl = :server AND accountId = :account AND state IN ('QUEUED','PREPARING','WAITING') ORDER BY createdAt, operationId LIMIT 1")
+    abstract suspend fun next(server: String, account: String): FolderUploadPreparation?
+    @Query("UPDATE folder_upload_preparations SET state = :state, error = :error WHERE operationId = :id AND state IN ('QUEUED','PREPARING','WAITING')")
+    abstract suspend fun activeState(id: String, state: String, error: String? = null): Int
+    @Query("UPDATE folder_upload_preparations SET state = 'CANCELLED', error = NULL WHERE operationId = :id AND state != 'COMPLETED'")
+    abstract suspend fun cancel(id: String): Int
+    @Query("UPDATE folder_upload_preparations SET state = 'QUEUED', error = NULL WHERE operationId = :id AND state IN ('FAILED','CANCELLED')")
+    abstract suspend fun retry(id: String): Int
+    @Query("UPDATE folder_upload_preparations SET state = 'COMPLETED', error = NULL, fileCount = :count WHERE operationId = :id AND state = 'PREPARING'")
+    protected abstract suspend fun complete(id: String, count: Int): Int
+    @Insert protected abstract suspend fun insertFiles(files: List<ManualUploadJob>)
+
+    /** Отмена и передача конкурируют за одну транзакцию; повтор не создаёт вторую группу. */
+    @Transaction
+    open suspend fun handoff(id: String, files: List<ManualUploadJob>): Boolean {
+        val row = get(id) ?: return false
+        require(files.all { it.operationId == id && it.serverUrl == row.serverUrl && it.accountId == row.accountId })
+        if (complete(id, files.size) == 0) return false
+        insertFiles(files)
+        return true
+    }
+}

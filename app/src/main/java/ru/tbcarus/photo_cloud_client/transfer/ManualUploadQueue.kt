@@ -38,7 +38,8 @@ class ManualUploadQueue @Inject constructor(
     private val documents: LocalDocuments,
     private val remote: TransferRemote,
     private val resumable: ResumableUpload,
-    private val scheduler: ManualUploadScheduler
+    private val scheduler: ManualUploadScheduler,
+    private val folders: FolderUploadDao? = null
 ) {
     @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val mutex = Mutex()
@@ -92,6 +93,19 @@ class ManualUploadQueue @Inject constructor(
         }
         dao.insert(jobs)
         scheduler.enqueue()
+    }
+
+    internal suspend fun enqueuePrepared(preparation: FolderUploadPreparation, jobs: List<ManualUploadJob>): Boolean =
+        enqueueMutex.withLock {
+            val account = accounts.current()
+            check(account?.serverUrl == preparation.serverUrl && account.accountId == preparation.accountId) { "Аккаунт изменился" }
+            val first = maxOf(System.currentTimeMillis(), (dao.latestCreatedAt() ?: 0L) + 1L)
+            checkNotNull(folders).handoff(preparation.operationId, jobs.mapIndexed { index, job -> job.copy(createdAt = first + index) })
+        }
+
+    suspend fun cancelOperation(id: String) {
+        val account = accounts.current() ?: return
+        dao.operation(account.serverUrl, account.accountId, id).forEach { cancel(it.id) }
     }
 
     suspend fun cancel(id: String) {

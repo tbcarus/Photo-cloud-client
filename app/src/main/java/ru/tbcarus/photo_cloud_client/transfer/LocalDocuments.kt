@@ -108,10 +108,14 @@ open class LocalDocuments @Inject constructor(
     } else hasPersistedRead(uri)
 
     open fun hasPersistedRead(uri: Uri): Boolean =
-        resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        resolver.persistedUriPermissions.any { it.isReadPermission && (it.uri == uri ||
+            (DocumentsContract.isTreeUri(uri) && it.uri == treePermissionUri(uri))) }
 
     open fun releaseRead(uri: Uri) {
         if (isMediaStoreUri(uri)) return
+        // Разрешение дерева общее для подготовки, файлов и автоматического источника.
+        // Оно сохраняется вместе с историей подготовки, а не освобождается при очистке одного файла.
+        if (DocumentsContract.isTreeUri(uri)) return
         resolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
@@ -188,7 +192,7 @@ open class LocalDocuments @Inject constructor(
             ?.use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        add(cursor.toRow() ?: continue)
+                        add(cursor.toRow() ?: throw IOException("Нет идентификатора документа"))
                     }
                 }
             }
@@ -230,6 +234,9 @@ open class LocalDocuments @Inject constructor(
         return if (index < 0 || isNull(index)) null else getLong(index)
     }
 }
+
+internal fun treePermissionUri(uri: Uri): Uri =
+    DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
 
 internal fun isMediaStoreUri(uri: Uri): Boolean =
     uri.scheme == "content" && uri.authority == android.provider.MediaStore.AUTHORITY &&

@@ -182,6 +182,7 @@ private fun LibraryContent(
     val state by viewModel.uiState.collectAsState()
     val transfer by viewModel.transferState.collectAsState()
     val manualUploads by viewModel.manualUploads.collectAsState()
+    val folderPreparations by viewModel.folderPreparations.collectAsState()
     val viewMode by viewModel.viewMode.collectAsState()
     // Выбор назначения и список «Доступно мне» (владелец и срок — во второй строке) всегда показываются списком.
     val showGrid = viewMode != LibraryViewMode.LIST && !state.picking && !state.atSharedList && !state.inGranted
@@ -189,8 +190,13 @@ private fun LibraryContent(
     // Назначение запоминается до системного выбора: после гибели процесса открытая папка была бы уже другой.
     var destinationId by rememberSaveable { mutableStateOf<Long?>(null) }
     var destinationIsRoot by rememberSaveable { mutableStateOf(false) }
+    var destinationName by rememberSaveable { mutableStateOf<String?>(null) }
+    var destinationPath by rememberSaveable { mutableStateOf(longArrayOf()) }
+    var destinationServer by rememberSaveable { mutableStateOf<String?>(null) }
+    var destinationAccount by rememberSaveable { mutableStateOf<String?>(null) }
     fun takeDestination(): UploadDestination? =
-        destinationId?.let { UploadDestination(it, destinationIsRoot) }.also { destinationId = null }
+        destinationId?.let { UploadDestination(it, destinationIsRoot, destinationName, destinationPath.toList()) }
+            .also { destinationId = null }
 
     var manualDialog by remember { mutableStateOf(false) }
     val localContext = LocalContext.current
@@ -211,12 +217,22 @@ private fun LibraryContent(
         } }
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        takeDestination()?.let { destination -> uri?.let { viewModel.uploadFolder(destination, it) } }
+        val server = destinationServer
+        val account = destinationAccount
+        takeDestination()?.let { destination ->
+            if (uri != null && server != null && account != null) viewModel.uploadFolder(destination, uri,
+                ru.tbcarus.photo_cloud_client.backup.BackupAccount(server, account))
+        }
     }
     fun startUpload(folder: Boolean) {
         val destination = viewModel.uploadDestination() ?: return
         destinationId = destination.folderId
         destinationIsRoot = destination.isRoot
+        destinationName = destination.name
+        destinationPath = destination.path.toLongArray()
+        val owner = viewModel.folderUploadAccount() ?: return
+        destinationServer = owner.serverUrl
+        destinationAccount = owner.accountId
         if (folder) pickFolder.launch(null) else pickFiles.launch(arrayOf("*/*"))
     }
 
@@ -369,6 +385,7 @@ private fun LibraryContent(
             )
         }
         TransferPanel(transfer, onCancel = viewModel::cancelTransfer, onDismiss = viewModel::dismissTransfer)
+        FolderPreparationPanel(folderPreparations, viewModel::cancelFolderPreparation, viewModel::retryFolderPreparation)
         ManualUploadPanel(manualUploads, onCancel = viewModel::cancelManualUpload,
             onRetry = viewModel::retryManualUpload, onDismiss = viewModel::dismissManualUpload)
         HorizontalDivider()
