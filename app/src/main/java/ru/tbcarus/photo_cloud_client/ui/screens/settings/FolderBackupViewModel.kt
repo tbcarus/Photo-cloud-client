@@ -57,6 +57,9 @@ class FolderBackupViewModel @Inject constructor(
     private val tree: BackupTreeDao
 ) : ViewModel() {
 
+    @Inject lateinit var backupPause: ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
+    val paused get() = backupPause.paused
+
     private val _uiState = MutableStateFlow(FolderBackupUiState())
     val uiState: StateFlow<FolderBackupUiState> = _uiState.asStateFlow()
     private val selectedSource = MutableStateFlow<Long?>(null)

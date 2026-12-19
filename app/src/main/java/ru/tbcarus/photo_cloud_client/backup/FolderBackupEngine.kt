@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.backup
 
+import ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
+
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
@@ -91,6 +93,7 @@ open class FolderBackupEngine @Inject constructor(
 
     // Один прогон одновременно: разовый и periodic не обрабатывают одно дерево параллельно.
     private val mutex = Mutex()
+    @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var resumableUpload: ResumableUpload
 
     /** null — идёт другой прогон: он сам продолжит работу. */
@@ -104,6 +107,7 @@ open class FolderBackupEngine @Inject constructor(
     }
 
     private suspend fun runLocked(budget: WorkBudget, fullScan: Boolean): FolderBackupRun {
+        if (::backupPause.isInitialized && backupPause.isPaused()) return FolderBackupRun(false, true, false)
         // Multipart после прерывания начинается заново; resumable восстанавливает подтверждённый offset из Room и Server.
         tree.resetUploading()
         val account = accounts.current() ?: return FolderBackupRun(progress = false, remaining = false, retry = false)
@@ -143,6 +147,7 @@ open class FolderBackupEngine @Inject constructor(
         tree.countFolderWork(run.source.id, run.generation) > 0 || tree.countToProcess(run.source.id) > 0
 
     private suspend fun turn(run: SourceRun, account: BackupAccount, fullScan: Boolean, budget: WorkBudget): Turn {
+        if (::backupPause.isInitialized && backupPause.isPaused()) return Turn.STOP
         // Отключение во время прогона уже записано в Room: новый ход не начинается. Запись внутри хода отклонит Server.
         if (sources.get(run.source.id)?.registrationState != RegistrationState.ACTIVE) return Turn.STOP
         // Перед первой записью прогона: корень по-прежнему активный источник с этим UUID.
@@ -409,6 +414,7 @@ open class FolderBackupEngine @Inject constructor(
      * очереди и останавливают ход.
      */
     private suspend fun processFile(run: SourceRun, account: BackupAccount, file: BackupFile, budget: WorkBudget): Turn {
+        if (::backupPause.isInitialized && backupPause.isPaused()) return Turn.STOP
         val folder = tree.folder(file.folderId)
         val serverFolderId = folder?.serverFolderId
         // Начатое переименование доводится до конца по состоянию Server: локальное содержимое для него не нужно.
@@ -455,6 +461,7 @@ open class FolderBackupEngine @Inject constructor(
         // Прошлое прочитанное содержимое этого пути: после потерянного ответа upload оно опознаёт свою копию.
         val prior = file.checksum
         val hashed = working.copy(checksum = read.sha256)
+        if (::backupPause.isInitialized && backupPause.isPaused()) return back(hashed, Turn.STOP)
 
         if (hashed.serverFileId != null && hashed.syncedChecksum != null) {
             if (hashed.syncedChecksum.equals(read.sha256, ignoreCase = true)) return finish(hashed, BackupFileStatus.SYNCED, null)
@@ -672,14 +679,14 @@ open class FolderBackupEngine @Inject constructor(
     /** Одна немедленная повторная отправка после обрыва: повтор того же имени и содержимого Server не дублирует. */
     private suspend fun send(run: SourceRun, file: BackupFile, folderId: Long, budget: WorkBudget): BackupResult<FileItemDto> {
         val uri = documents.documentUri(run.treeUri, file.documentId)
-        suspend fun attempt() = remote.upload(
-            folderId, file.name, UploadRequestBody({ documents.open(uri) }, file.mimeType, SyncConfig.MULTIPART_MAX_BYTES) {}, run.source.sourceUuid
+        suspend fun attempt(continuing: Boolean = false) = remote.upload(
+            folderId, file.name, UploadRequestBody({ documents.open(uri) }, file.mimeType, SyncConfig.MULTIPART_MAX_BYTES) {}, run.source.sourceUuid, continuing
         )
         val first = attempt()
-        if (first !is BackupResult.Network || first.cause is LocalSourceException || first.cause is UploadTooLargeException) return first
+        if (first !is BackupResult.Network || first.cause is AutomaticBackupPause.Paused || first.cause is LocalSourceException || first.cause is UploadTooLargeException) return first
         currentCoroutineContext().ensureActive()
         if (budget.isExhausted()) return first
-        return attempt()
+        return attempt(continuing = true)
     }
 
     /**

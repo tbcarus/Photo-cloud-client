@@ -129,10 +129,22 @@ class LibraryViewModelTest {
         )
     }
 
+    private val savedCloudMode = kotlinx.coroutines.flow.MutableStateFlow(LibraryViewMode.TILES_3)
+    private val savedCameraMode = kotlinx.coroutines.flow.MutableStateFlow(LibraryViewMode.GALLERY)
+
+    @Test fun settingsChangesRemainVisibleAfterChoosingViewInBrowser() {
+        opened().selectView(LibraryViewMode.LIST, 0)
+        assertEquals(LibraryViewMode.LIST, viewModel.viewMode.value)
+        savedCloudMode.value = LibraryViewMode.TILES_2
+        assertEquals(LibraryViewMode.TILES_2, viewModel.viewMode.value)
+        savedCameraMode.value = LibraryViewMode.LIST
+        assertEquals(LibraryViewMode.TILES_2, viewModel.viewMode.value)
+    }
+
     private fun createViewModel() {
         viewModel = LibraryViewModel(repository, baseUrlProvider, tokens, transfers, sources, ExternalFiles(originals), mock(ServerPreferences::class.java).apply {
-            org.mockito.Mockito.`when`(libraryViewMode()).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.TILES_3))
-            org.mockito.Mockito.`when`(libraryViewMode(true)).thenReturn(kotlinx.coroutines.flow.flowOf(LibraryViewMode.GALLERY))
+            org.mockito.Mockito.`when`(libraryViewMode()).thenReturn(savedCloudMode)
+            org.mockito.Mockito.`when`(libraryViewMode(true)).thenReturn(savedCameraMode)
         })
     }
 

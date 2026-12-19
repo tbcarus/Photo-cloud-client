@@ -38,6 +38,7 @@ val BackupResult.Http.isFolderManaged: Boolean get() = code == 409 && errorCode 
 open class FolderBackupRemote @Inject constructor(
     private val apiServiceFactory: ApiServiceFactory
 ) {
+    @Inject lateinit var backupPause: ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
     @Inject lateinit var automaticBackupNetwork: AutomaticBackupNetwork
 
     private suspend fun fileService() = if (::automaticBackupNetwork.isInitialized) {
@@ -72,19 +73,20 @@ open class FolderBackupRemote @Inject constructor(
     open suspend fun createFolder(parentId: Long, name: String, backupSource: String): BackupResult<FolderDto> =
         request { folderService().createFolder(CreateFolderRequest(parentId, name, backupSource)) }
 
-    open suspend fun upload(folderId: Long, name: String, body: RequestBody, backupSource: String): BackupResult<FileItemDto> {
+    open suspend fun upload(folderId: Long, name: String, body: RequestBody, backupSource: String, continuingFile: Boolean = false): BackupResult<FileItemDto> {
         val file = MultipartBody.Part.createFormData("file", name, body)
         val text = "text/plain".toMediaType()
-        return request {
+        return request(startFile = !continuingFile) {
             fileService()
                 .uploadBackupFile(file, folderId.toString().toRequestBody(text), backupSource.toRequestBody(text), null)
         }
     }
 
     // awaitResponse при отмене корутины прерывает и сам HTTP-запрос.
-    private suspend fun <T : Any> request(call: suspend () -> Call<T>): BackupResult<T> = withContext(Dispatchers.IO) {
+    private suspend fun <T : Any> request(startFile: Boolean = false, call: suspend () -> Call<T>): BackupResult<T> = withContext(Dispatchers.IO) {
         try {
-            val response = call().awaitResponse()
+            val request = call()
+            val response = if (startFile && ::backupPause.isInitialized) backupPause.sendFirst(request) else request.awaitResponse()
             val body = response.body()
             if (response.isSuccessful && body != null) BackupResult.Ok(body) else httpError(response)
         } catch (e: CancellationException) {

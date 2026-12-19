@@ -101,7 +101,7 @@ private fun MainContent(
         onDispose { view.keepScreenOn = false }
     }
 
-    if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) {
+    if (currentRoute == Routes.Library || currentRoute == Routes.Settings || Routes.isActivity(currentRoute)) {
         DisposableEffect(view) {
             val window = (view.context as? Activity)?.window
             val controller = window?.let { WindowCompat.getInsetsController(it, view) }
@@ -140,12 +140,13 @@ private fun MainContent(
         navController.navigateToTab(Routes.Library)
     }
 
-    MaterialTheme(colorScheme = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) FilesColorScheme else MaterialTheme.colorScheme) {
+    MaterialTheme(colorScheme = if (currentRoute == Routes.Library || currentRoute == Routes.Settings || Routes.isActivity(currentRoute)) FilesColorScheme else MaterialTheme.colorScheme) {
         Box {
             Scaffold(
                 topBar = {
                     if (currentRoute != Routes.Library) TopAppBar(
                         title = { Text(when (currentRoute) {
+                            Routes.Settings -> "Настройки"
                             Routes.Files -> "Активность"
                             Routes.CameraActivity -> "Камера"
                             Routes.CameraAllFiles -> "Все файлы"
@@ -177,8 +178,8 @@ private fun MainContent(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.surface else Color(0xFFFF8A00),
-                            titleContentColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.onSurface else Color.White
+                            containerColor = if (currentRoute == Routes.Library || currentRoute == Routes.Settings || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.surface else Color(0xFFFF8A00),
+                            titleContentColor = if (currentRoute == Routes.Library || currentRoute == Routes.Settings || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.onSurface else Color.White
                         )
                     )
                 },

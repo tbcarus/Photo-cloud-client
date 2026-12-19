@@ -84,6 +84,42 @@ class FolderBackupEngineTest {
         server.shutdown()
     }
 
+    @Test fun pauseDuringChecksumDoesNotStartUploadAndResumeFindsNewFiles() = runBlocking {
+        val pause = ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause(ServerPreferences(context))
+        pause.setPaused(false)
+        engine.backupPause = pause
+        remote.backupPause = pause
+        tree.file("first.txt", "first")
+        tree.onOpen = { runBlocking { pause.setPaused(true) } }
+        run()
+        assertTrue(fake.uploads.isEmpty())
+        assertTrue(db.backupTreeDao().files(sourceId).none { it.status == BackupFileStatus.FAILED })
+        tree.file("second.txt", "second")
+        val requests = fake.requests.size
+        run()
+        assertEquals(requests, fake.requests.size)
+        tree.onOpen = {}
+        pause.setPaused(false)
+        run()
+        assertEquals(setOf("first.txt", "second.txt"), fake.uploads.toSet())
+        run()
+        assertEquals(2, fake.uploads.size)
+    }
+
+    @Test fun pauseDuringMultipartFinishesSafFileOnly() = runBlocking {
+        val pause = ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause(ServerPreferences(context))
+        pause.setPaused(false)
+        engine.backupPause = pause
+        remote.backupPause = pause
+        tree.file("first.txt", "first")
+        tree.file("second.txt", "second")
+        fake.onUpload = { runBlocking { pause.setPaused(true) } }
+        run()
+        assertEquals(1, fake.uploads.size)
+        assertEquals(1, db.backupTreeDao().files(sourceId).count { it.status == BackupFileStatus.SYNCED })
+        assertTrue(db.backupTreeDao().files(sourceId).none { it.status == BackupFileStatus.FAILED })
+    }
+
     @Test
     fun firstRunMirrorsNestedEmptyAndHiddenFoldersWithBackupSource() = runBlocking {
         tree.file("Notes.txt", "notes")

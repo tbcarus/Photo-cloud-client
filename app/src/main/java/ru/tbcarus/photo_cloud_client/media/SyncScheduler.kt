@@ -61,6 +61,16 @@ class SyncScheduler @Inject constructor(
         workManager.enqueueUniqueWork(PROVIDER_WORK_NAME, ExistingWorkPolicy.KEEP, providerRequest())
     }
 
+    /** После снятия паузы нужен новый scan; уже ожидающий scan не дублируем. */
+    suspend fun signalProvider() {
+        val states = workManager.getWorkInfosForUniqueWork(PROVIDER_WORK_NAME).await().map { it.state }
+        when {
+            states.any { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED } -> Unit
+            WorkInfo.State.RUNNING in states -> continueProvider().await()
+            else -> enqueueProvider()
+        }
+    }
+
     /**
      * Продолжение Поставщика после прогона, остановленного бюджетом времени (A8.1).
      *

@@ -73,6 +73,7 @@ class UploadBatchContinuationTest {
     private lateinit var media: FakeMediaStore
     private lateinit var server: MockWebServer
     private lateinit var scheduler: SyncScheduler
+    private lateinit var pause: AutomaticBackupPause
     private lateinit var uploadRepository: FileUploadRepository
     private lateinit var baseUrlProvider: BaseUrlProvider
     private lateinit var syncStatusStore: SyncStatusStore
@@ -113,6 +114,8 @@ class UploadBatchContinuationTest {
             start(InetAddress.getByName("127.0.0.1"), 0)
         }
         val serverPreferences = ServerPreferences(context)
+        pause = AutomaticBackupPause(serverPreferences)
+        runBlocking { pause.setPaused(false) }
         runBlocking { serverPreferences.saveConnection("127.0.0.1", server.port.toString()) }
 
         syncStatusStore = testSyncStatusStore()
@@ -123,7 +126,7 @@ class UploadBatchContinuationTest {
         val folderRepository = FolderRepository(api)
         // Общие экземпляры, как @Singleton в приложении.
         val precheckRepository = ChecksumPrecheckRepository(dao, api)
-        uploadRepository = FileUploadRepository(dao, api, MediaStreamOpener(context))
+        uploadRepository = FileUploadRepository(dao, api, MediaStreamOpener(context)).also { it.backupPause = pause }
         val factory = object : WorkerFactory() {
             override fun createWorker(
                 appContext: Context,
@@ -135,7 +138,7 @@ class UploadBatchContinuationTest {
                     baseUrlProvider, syncStatusStore, InMemoryTokenStorage(Tokens("access", "refresh")),
                     mock(PeriodicSyncCoordinator::class.java), scheduler,
                     workerClock(SyncScheduler.ONE_TIME_TAG in workerParameters.tags), idleCameraCheck(appContext, db)
-                )
+                ).also { it.backupPause = pause }
                 else -> null
             }
         }
@@ -149,6 +152,26 @@ class UploadBatchContinuationTest {
     fun tearDown() {
         server.shutdown()
         db.close()
+    }
+
+    @Test fun userPauseCompletesMultipartAndLeavesNextFileWithoutContinuation() = runBlocking {
+        ready(1); ready(2)
+        onUpload = { runBlocking { pause.setPaused(true) } }
+        scheduler.enqueueUpload()
+        assertEquals(WorkInfo.State.SUCCEEDED, runNextUploader().state)
+        assertEquals(listOf(1L), uploads.toList())
+        assertEquals(1, dao.countByStatus(MediaFileStatus.SYNCED))
+        assertEquals(1, dao.countByStatus(MediaFileStatus.PENDING_UPLOAD))
+        assertEquals(1, uploaderRuns().size)
+        scheduler.enqueueUpload()
+        runNextUploader()
+        assertEquals(listOf(1L), uploads.toList())
+        pause.setPaused(false)
+        onUpload = {}
+        scheduler.enqueueUpload()
+        runNextUploader()
+        assertEquals(listOf(1L, 2L), uploads.toList())
+        assertEquals(2, dao.countByStatus(MediaFileStatus.SYNCED))
     }
 
     @Test

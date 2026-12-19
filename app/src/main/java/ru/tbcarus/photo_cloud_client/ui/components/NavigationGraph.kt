@@ -52,7 +52,10 @@ fun NavigationGraph(
         composable(Routes.Login) { AuthScreen(viewModel = authViewModel) }
         composable(Routes.Settings) { SettingsScreen(
             onOpenNetwork = { navController.navigate(Routes.Network) },
-            onOpenAccount = { navController.navigate(Routes.Login) }
+            onOpenAccount = { navController.navigate(Routes.Login) },
+            onOpenCamera = { navController.navigate(Routes.CameraActivity) },
+            onOpenFolders = { navController.navigate(Routes.FolderActivity) },
+            authViewModel = authViewModel
         ) }
         composable(Routes.Profile) { ProfileScreen() }
         composable(Routes.Library) {

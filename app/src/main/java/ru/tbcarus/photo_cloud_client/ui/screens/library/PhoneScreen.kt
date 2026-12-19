@@ -104,9 +104,8 @@ fun PhoneScreen(viewModel: PhoneViewModel = androidx.hilt.navigation.compose.hil
                             Icon(if (mode == LibraryViewMode.LIST) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView, "Представление медиапапок")
                         }
                         DropdownMenu(expanded = views, onDismissRequest = { views = false }) {
-                            listOf(LibraryViewMode.LIST to "Список", LibraryViewMode.TILES_2 to "Плитки 2", LibraryViewMode.TILES_3 to "Плитки 3").forEach { (value, label) ->
-                                DropdownMenuItem(text = { Text(label) }, onClick = { views = false; viewModel.selectFolderView(value) },
-                                    trailingIcon = { if (mode == value) Icon(Icons.Default.Check, "Выбрано") })
+                            ru.tbcarus.photo_cloud_client.ui.components.ViewModeOptions(mode, gallery = false) { value ->
+                                views = false; viewModel.selectFolderView(value)
                             }
                         }
                     }

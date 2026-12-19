@@ -107,6 +107,7 @@ fun CameraContent(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!allFiles) {
+            item(key = "user-pause") { ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(state.backupState?.userPaused == true) }
             item(key = "state") { BackupStateCard(state) }
             item(key = "statistics") {
                 Card(Modifier.fillMaxWidth()) {

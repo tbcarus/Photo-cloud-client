@@ -22,8 +22,8 @@ fun BottomNavigationBar(
     val currentRoute = currentBackStackEntry?.destination?.route
 
     NavigationBar(
-        containerColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.surface else Color(0xFF008AFF),
-        contentColor = if (currentRoute == Routes.Library || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.onSurface else Color.White
+        containerColor = if (currentRoute == Routes.Library || currentRoute == Routes.Settings || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.surface else Color(0xFF008AFF),
+        contentColor = if (currentRoute == Routes.Library || currentRoute == Routes.Settings || Routes.isActivity(currentRoute)) MaterialTheme.colorScheme.onSurface else Color.White
     ) {
         items.forEach { item ->
             NavigationBarItem(

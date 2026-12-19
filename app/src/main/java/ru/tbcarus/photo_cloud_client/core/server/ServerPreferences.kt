@@ -2,6 +2,7 @@ package ru.tbcarus.photo_cloud_client.core.server
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -40,6 +41,13 @@ class ServerPreferences @Inject constructor(
     private val IP_KEY = stringPreferencesKey("ip")
     private val PORT_KEY = stringPreferencesKey("port")
     private val BACKUP_NETWORK_KEY = stringPreferencesKey("backup_network_mode")
+    private val BACKUP_PAUSED_KEY = booleanPreferencesKey("backup_paused")
+
+    fun backupPaused(): Flow<Boolean> = context.dataStore.data.map { it[BACKUP_PAUSED_KEY] ?: false }
+
+    internal suspend fun saveBackupPaused(paused: Boolean) {
+        context.dataStore.edit { it[BACKUP_PAUSED_KEY] = paused }
+    }
 
     private val LIBRARY_VIEW_KEY = stringPreferencesKey("library_view_mode")
 

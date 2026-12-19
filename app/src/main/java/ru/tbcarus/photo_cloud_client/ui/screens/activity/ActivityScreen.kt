@@ -38,14 +38,15 @@ fun ActivityScreen(camera: FilesViewModel, folders: FolderBackupViewModel, libra
         if (camera.isAutoSyncConfigured() && context.hasAnyMediaReadPermission()) camera.ensureAutoSyncStarted()
     }
     ActivityContent(cameraSummary(cameraState), foldersSummary(folderState), transfersSummary(operations),
-        onCamera, onFolders, onTransfers)
+        onCamera, onFolders, onTransfers, cameraState.backupState?.userPaused == true)
 }
 
 @Composable
 fun ActivityContent(camera: ActivitySummary, folders: ActivitySummary, transfers: ActivitySummary,
-                    onCamera: () -> Unit, onFolders: () -> Unit, onTransfers: () -> Unit) {
+                    onCamera: () -> Unit, onFolders: () -> Unit, onTransfers: () -> Unit, paused: Boolean = false) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(paused)
         val warnings = listOf(camera to onCamera, folders to onFolders, transfers to onTransfers)
             .filter { it.first.warning != null }
         if (warnings.isNotEmpty()) {

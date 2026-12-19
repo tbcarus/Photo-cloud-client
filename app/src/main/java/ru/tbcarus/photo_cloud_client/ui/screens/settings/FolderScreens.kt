@@ -21,17 +21,19 @@ import ru.tbcarus.photo_cloud_client.ui.components.OnResumeEffect
 @Composable
 fun FolderListScreen(viewModel: FolderBackupViewModel, onSource: (Long) -> Unit) {
     val state by viewModel.uiState.collectAsState()
+    val paused by viewModel.paused.collectAsState(initial = false)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), viewModel::onFolderPicked)
     OnResumeEffect { viewModel.refreshAccess() }
     FolderListContent(state, { picker.launch(null) }, onSource, viewModel::onPickedNameChanged,
-        viewModel::connect, viewModel::cancelPick)
+        viewModel::connect, viewModel::cancelPick, paused)
 }
 
 @Composable
 fun FolderListContent(state: FolderBackupUiState, onAdd: () -> Unit, onSource: (Long) -> Unit,
-                      onName: (String) -> Unit = {}, onConnect: () -> Unit = {}, onCancel: () -> Unit = {}) {
+                      onName: (String) -> Unit = {}, onConnect: () -> Unit = {}, onCancel: () -> Unit = {}, paused: Boolean = false) {
     LazyColumn(Modifier.fillMaxSize().testTag("folder-list"), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(paused) }
         if (!state.loaded) item { Text("Получаем состояние…") }
         else if (state.account == null) item { Text("Войдите в аккаунт и задайте адрес сервера, чтобы подключать папки.") }
         else {
@@ -80,6 +82,7 @@ fun FolderDetailScreen(viewModel: FolderBackupViewModel, sourceId: Long, onCloud
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(sourceId) { viewModel.selectSource(sourceId) }
     DisposableEffect(Unit) { onDispose { viewModel.selectSource(null) } }
+    val paused by viewModel.paused.collectAsState(initial = false)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { viewModel.restoreAccess(sourceId, it) }
     OnResumeEffect { viewModel.refreshAccess() }
     FolderDetailContent(state, sourceId,

@@ -60,6 +60,21 @@ class SyncSchedulingTest {
         )
     }
 
+    @Test fun resumeSignalsDeduplicateWaitingScansAndUpgradeSafContinuation() = kotlinx.coroutines.runBlocking {
+        val pendingScan = androidx.work.OneTimeWorkRequestBuilder<ProviderWorker>()
+            .setInitialDelay(1, java.util.concurrent.TimeUnit.HOURS).build()
+        workManager.enqueueUniqueWork(SyncScheduler.PROVIDER_WORK_NAME, androidx.work.ExistingWorkPolicy.KEEP, pendingScan).result.get()
+        repeat(3) { scheduler.signalProvider(); scheduler.signalUpload() }
+        assertEquals(1, infos(SyncScheduler.PROVIDER_WORK_NAME).size)
+        assertEquals(1, infos(SyncScheduler.UPLOAD_WORK_NAME).size)
+        val folders = ru.tbcarus.photo_cloud_client.backup.FolderBackupScheduler(context)
+        folders.continueRun().result.get()
+        repeat(3) { folders.signalResume() }
+        val work = infos(ru.tbcarus.photo_cloud_client.backup.FolderBackupScheduler.WORK_NAME)
+        assertEquals(2, work.size)
+        assertEquals(1, work.count { ru.tbcarus.photo_cloud_client.backup.FolderBackupScheduler.FULL_SCAN_TAG in it.tags })
+    }
+
     @Test
     fun configuredAppSchedulesBothPeriodicTasksOnceAcrossReconciles() {
         grantFullAccess()

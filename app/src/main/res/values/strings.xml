@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Photo-cloud-client</string>
+    <string name="backup_paused">Резервное копирование приостановлено</string>
 </resources>

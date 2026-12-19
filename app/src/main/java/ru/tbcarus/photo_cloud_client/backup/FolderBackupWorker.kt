@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.backup
 
+import ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
+
 import ru.tbcarus.photo_cloud_client.transfer.TransferControl
 
 import android.content.Context
@@ -29,6 +31,7 @@ class FolderBackupWorker @AssistedInject constructor(
     private val scheduler: FolderBackupScheduler,
     private val clock: SyncClock
 ) : CoroutineWorker(appContext, params) {
+    @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var automaticBackupNetwork: AutomaticBackupNetwork
 
     companion object {
@@ -48,6 +51,7 @@ class FolderBackupWorker @AssistedInject constructor(
 
     private suspend fun doWorkActive(): Result {
         // Бюджет отсчитывается от начала прогона, проверка Server и обход тоже его расходуют.
+        if (::backupPause.isInitialized && backupPause.isPaused()) return Result.success()
         val budget = WorkBudget(clock)
         return try {
             if (::automaticBackupNetwork.isInitialized && automaticBackupNetwork.current() == null) {
@@ -56,6 +60,7 @@ class FolderBackupWorker @AssistedInject constructor(
             val run = engine.run(budget, inputData.getBoolean(KEY_FULL_SCAN, true))
                 ?: return Result.success(workDataOf(KEY_RESULT to "busy"))
             when {
+                ::backupPause.isInitialized && backupPause.isPaused() -> Result.success()
                 // Временная ошибка Server или сети: повтор WorkManager с backoff, продолжение не регистрируется.
                 run.retry -> Result.retry()
                 run.progress && run.remaining -> {
@@ -70,7 +75,7 @@ class FolderBackupWorker @AssistedInject constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Резервирование папок завершилось исключением", e)
-            Result.retry()
+            if (::backupPause.isInitialized && backupPause.isPaused()) Result.success() else Result.retry()
         }
     }
 }

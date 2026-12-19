@@ -115,6 +115,8 @@ class CameraCheckTest {
         val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
         api = ApiServiceFactory(baseUrlProvider, client, client, client)
         scheduler = SyncScheduler(context)
+        pause = AutomaticBackupPause(serverPreferences)
+        runBlocking { pause.setPaused(false) }
         openDatabase()
         initWorkManager()
     }
@@ -134,11 +136,12 @@ class CameraCheckTest {
         )
         // В приложении это @Singleton: их Mutex общие для всех прогонов Загрузчика процесса.
         precheckRepository = ChecksumPrecheckRepository(db.mediaFileDao(), api)
-        uploadRepository = FileUploadRepository(db.mediaFileDao(), api, MediaStreamOpener(context))
+        uploadRepository = FileUploadRepository(db.mediaFileDao(), api, MediaStreamOpener(context)).also { it.backupPause = pause }
     }
 
     private lateinit var precheckRepository: ChecksumPrecheckRepository
     private lateinit var uploadRepository: FileUploadRepository
+    private lateinit var pause: AutomaticBackupPause
 
     private fun initWorkManager() {
         val coordinator = PeriodicSyncCoordinator(
@@ -158,7 +161,7 @@ class CameraCheckTest {
                         appContext, workerParameters, FolderRepository(api), precheckRepository,
                         uploadRepository, ServerRepository(api),
                         baseUrlProvider, syncStatusStore, storage, coordinator, scheduler, clock, check
-                    )
+                    ).also { it.backupPause = pause }
                     else -> null
                 }
         }
@@ -169,6 +172,30 @@ class CameraCheckTest {
     }
 
     // --- 1, 4, 5: смешанные статусы, частичное совпадение, FAILED с checksum и без ---
+
+    @Test fun userPauseAndQ01DecisionRemainIndependentInBothDirections() = runBlocking {
+        file(1, MediaFileStatus.SYNCED)
+        pause.setPaused(true)
+        check.start()
+        drain()
+        assertEquals(CameraCheckState.AWAITING_DECISION, view()!!.check.state)
+        assertTrue(pause.isPaused())
+        pause.setPaused(false)
+        scheduler.signalUpload()
+        drain()
+        assertTrue(check.isUploadPaused())
+        assertTrue(uploads.isEmpty())
+        pause.setPaused(true)
+        check.confirmUpload()
+        drain()
+        assertFalse(check.isUploadPaused())
+        assertTrue(pause.isPaused())
+        assertTrue(uploads.isEmpty())
+        pause.setPaused(false)
+        scheduler.signalUpload()
+        drain()
+        assertEquals(listOf(1L), uploads.toList())
+    }
 
     @Test
     fun mixedStatusesAreCheckedWithoutDowngradeOrUpload() = runBlocking {

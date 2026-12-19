@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -72,7 +73,9 @@ class BackupStateMonitorTest {
     private val dao get() = db.mediaFileDao()
     private val tokens = InMemoryTokenStorage(Tokens("access", "refresh"))
     private val ip = MutableStateFlow<String?>("127.0.0.1")
+    private val paused = MutableStateFlow(false)
     private val serverPreferences = mock(ServerPreferences::class.java).also {
+        `when`(it.backupPaused()).thenReturn(paused)
         `when`(it.getIp()).thenReturn(ip)
         `when`(it.getPort()).thenReturn(flowOf("8080"))
         `when`(it.connection()).thenReturn(kotlinx.coroutines.flow.combine(ip, flowOf("8080")) { a, b -> a to b })
@@ -115,6 +118,16 @@ class BackupStateMonitorTest {
         hasMediaAccess: Boolean = true,
         predicate: (BackupState) -> Boolean
     ): BackupState = withTimeout(TIMEOUT_MS) { observe(flowOf(hasMediaAccess)).first(predicate) }
+
+    @Test fun pauseIsReactiveAndDoesNotHideMissingPermission() = runBlocking {
+        val monitor = monitor()
+        assertFalse(monitor.awaitState { true }.userPaused)
+        paused.value = true
+        val state = monitor.awaitState(hasMediaAccess = false) { it.userPaused }
+        assertTrue(state.issues.any { it.kind == BackupIssueKind.NO_MEDIA_PERMISSION })
+        paused.value = false
+        assertFalse(monitor.awaitState { !it.userPaused }.userPaused)
+    }
 
     @Test
     fun runningPeriodicProviderMakesBackupRunning() = runBlocking {

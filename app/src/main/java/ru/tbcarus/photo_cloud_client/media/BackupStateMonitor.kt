@@ -38,8 +38,9 @@ class BackupStateMonitor @Inject constructor(
             mediaFileRepository.observeCounters(),
             syncScheduler.observeActivity(),
             access,
-            syncStatusStore.observeRunResults()
-        ) { counters, activity, current, results ->
+            syncStatusStore.observeRunResults(),
+            serverPreferences.backupPaused()
+        ) { counters, activity, current, results, paused ->
             backupStateOf(
                 counters = counters,
                 activity = activity,
@@ -47,7 +48,7 @@ class BackupStateMonitor @Inject constructor(
                 isSignedIn = current.signedIn,
                 hasServerAddress = current.address,
                 results = results
-            )
+            ).copy(userPaused = paused)
         }.distinctUntilChanged()
     }
 

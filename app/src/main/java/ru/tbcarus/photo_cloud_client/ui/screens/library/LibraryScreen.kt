@@ -460,24 +460,8 @@ private fun LibraryHeader(
                     contentDescription = "Представление файлов")
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                LibraryViewMode.entries.forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(when (mode) {
-                            LibraryViewMode.LIST -> "Список"
-                            LibraryViewMode.TILES_2 -> "Плитки 2"
-                            LibraryViewMode.TILES_3 -> "Плитки 3"
-                            LibraryViewMode.GALLERY -> "Галерея"
-                        }) },
-                        leadingIcon = {
-                            if (viewMode == mode) Icon(Icons.Default.Check, contentDescription = null)
-                            else Spacer(Modifier.size(24.dp))
-                        },
-                        modifier = Modifier.semantics {
-                            selected = viewMode == mode
-                            stateDescription = if (viewMode == mode) "Выбрано" else "Не выбрано"
-                        },
-                        onClick = { expanded = false; onSelectView(mode) }
-                    )
+                ru.tbcarus.photo_cloud_client.ui.components.ViewModeOptions(viewMode) { mode ->
+                    expanded = false; onSelectView(mode)
                 }
             }
         }

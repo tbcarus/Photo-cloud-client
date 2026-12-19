@@ -83,15 +83,19 @@ class LibraryViewModel @Inject constructor(
     val viewMode: StateFlow<LibraryViewMode> = combine(_uiState, _viewMode, _cameraViewMode) { state, ordinary, camera ->
         if (state.currentFolder?.isCamera == true) camera else ordinary
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryViewMode.DEFAULT)
-    private val viewModeChosen = mutableSetOf<Boolean>()
+
+    private val pendingViewModes = mutableMapOf<Boolean, LibraryViewMode>()
 
     // Порядок элементов совпадает во всех представлениях; каталог повторно не загружаем.
     fun selectView(mode: LibraryViewMode, firstVisibleIndex: Int) {
         saveScroll(firstVisibleIndex, 0)
         val isCamera = _uiState.value.currentFolder?.isCamera == true
-        viewModeChosen += isCamera
+        pendingViewModes[isCamera] = mode
         (if (isCamera) _cameraViewMode else _viewMode).value = mode
-        viewModelScope.launch { preferences.saveLibraryViewMode(mode, isCamera) }
+        viewModelScope.launch {
+            try { preferences.saveLibraryViewMode(mode, isCamera) }
+            finally { if (pendingViewModes[isCamera] == mode) pendingViewModes.remove(isCamera) }
+        }
     }
 
     // Открытый в полноэкранном просмотре файл; null — просмотр закрыт. Library под ним сохраняет папку и прокрутку.
@@ -295,9 +299,11 @@ class LibraryViewModel @Inject constructor(
     init {
         listOf(false, true).forEach { isCamera ->
             viewModelScope.launch {
-                val saved = preferences.libraryViewMode(isCamera).first()
-                // Позднее чтение настройки не должно отменять уже сделанный выбор.
-                if (isCamera !in viewModeChosen) (if (isCamera) _cameraViewMode else _viewMode).value = saved
+                preferences.libraryViewMode(isCamera).collect { saved ->
+                    if (pendingViewModes[isCamera] == null || pendingViewModes[isCamera] == saved) {
+                        (if (isCamera) _cameraViewMode else _viewMode).value = saved
+                    }
+                }
             }
         }
         folderUploads?.let { preparation ->

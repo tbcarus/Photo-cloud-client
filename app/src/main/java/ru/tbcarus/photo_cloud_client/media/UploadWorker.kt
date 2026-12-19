@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.media
 
+import ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
+
 import ru.tbcarus.photo_cloud_client.transfer.TransferControl
 
 import android.content.Context
@@ -43,6 +45,7 @@ class UploadWorker @AssistedInject constructor(
     private val clock: SyncClock,
     private val cameraCheck: CameraCheckRepository
 ) : CoroutineWorker(appContext, params) {
+    @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var automaticBackupNetwork: AutomaticBackupNetwork
 
     companion object {
@@ -90,7 +93,7 @@ class UploadWorker @AssistedInject constructor(
     /** Временная проблема прогона: итог Загрузчика для Files и повтор WorkManager. */
     private suspend fun retryWith(problem: SyncStatus): Result {
         syncStatusStore.recordUploaderRun(problem, filesUploaded)
-        return Result.retry()
+        return if (::backupPause.isInitialized && backupPause.isPaused() && !cameraCheck.awaitsServer()) Result.success() else Result.retry()
     }
 
     private suspend fun runUpload(budget: WorkBudget): Result {
@@ -104,6 +107,8 @@ class UploadWorker @AssistedInject constructor(
             periodicSyncCoordinator.reconcile()
             return Result.success(workDataOf(STOP_REASON_KEY to STOP_REASON_NO_SESSION))
         }
+
+        if (::backupPause.isInitialized && backupPause.isPaused() && !cameraCheck.awaitsServer()) return Result.success()
 
         // Пауза ручной сверки без её серверной стадии: Server не нужен, очередь ждёт решения пользователя.
         val serverCheck = cameraCheck.awaitsServer()
@@ -178,10 +183,10 @@ class UploadWorker @AssistedInject constructor(
             }
         }
         // Сверка ждёт решения (или запущена во время прогона): обычные стадии не выполняются.
-        if (cameraCheck.isUploadPaused()) return Result.success()
+        if (cameraCheck.isUploadPaused() || (::backupPause.isInitialized && backupPause.isPaused())) return Result.success()
 
         // Pre-check: CHECKSUM_READY → SYNCED (existing) или PENDING_UPLOAD (missing).
-        val precheck = when (val outcome = checksumPrecheckRepository.runCameraPrecheck(cameraFolderId, budget, cameraCheck::isUploadPaused)) {
+        val precheck = when (val outcome = checksumPrecheckRepository.runCameraPrecheck(cameraFolderId, budget, { cameraCheck.isUploadPaused() || (::backupPause.isInitialized && backupPause.isPaused()) })) {
             is ChecksumPrecheckOutcome.Success -> outcome.result
             is ChecksumPrecheckOutcome.Error -> return retryWith(SyncStatus.ERROR)
         }
@@ -217,6 +222,11 @@ class UploadWorker @AssistedInject constructor(
 
         // Время отправки фиксируется один раз за прогон: existing pre-check — не передача файла.
         filesUploaded = (upload?.succeeded ?: 0) > 0
+
+        if (::backupPause.isInitialized && backupPause.isPaused()) {
+            syncStatusStore.recordUploaderRun(problem = if (retryNeeded) SyncStatus.RETRY_SCHEDULED else null, filesUploaded = filesUploaded)
+            return Result.success()
+        }
 
         if (retryNeeded) {
             // Осталась очередь / transient error на upload — WorkManager повторит.

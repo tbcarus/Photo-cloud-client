@@ -140,6 +140,48 @@ class ResumableUploadTest {
         bytes = ByteArray(0)
     }
 
+    private suspend fun pauseControl(): AutomaticBackupPause {
+        val pause = AutomaticBackupPause(ru.tbcarus.photo_cloud_client.core.server.ServerPreferences(ApplicationProvider.getApplicationContext()))
+        pause.setPaused(false)
+        uploader.backupPause = pause
+        return pause
+    }
+
+    @Test fun userPauseBetweenBlocksFinishesWholeCameraFileAndBlocksNextRun() = runBlocking {
+        val pause = pauseControl()
+        onPatch = { runBlocking { pause.setPaused(true) } }
+        assertTrue(uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(listOf(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt(), 3), patches)
+        assertTrue(completes.get() > 0)
+        val count = server.requestCount
+        uploader.camera(file().copy(uri = "content://media/43", mediaStoreId = 43), 7, WorkBudget.UNLIMITED) { false }
+        assertEquals(count, server.requestCount)
+    }
+
+    @Test fun userPauseBetweenBlocksFinishesWholeSafFile() = runBlocking {
+        val pause = pauseControl()
+        val file = safFile()
+        onPatch = { runBlocking { pause.setPaused(true) } }
+        assertTrue(uploader.saf(file, "source-uuid", safUri(file), 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(listOf(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt(), 3), patches)
+        assertTrue(completes.get() > 0)
+    }
+
+    @Test fun userPauseAndLostNetworkKeepConfirmedOffsetUntilResume() = runBlocking {
+        val pause = pauseControl()
+        onPatch = {
+            runBlocking { pause.setPaused(true) }
+            `when`(wifi.current()).thenReturn(null)
+        }
+        assertEquals(ResumableResult.Progress, uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false })
+        val saved = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        assertEquals(SyncConfig.RESUMABLE_CHUNK_BYTES, saved.confirmedOffset)
+        val count = server.requestCount
+        uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false }
+        assertEquals(count, server.requestCount)
+        assertEquals(saved, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single())
+    }
+
     @Test fun preparedFolderUsesManualQueueForActualFileOver50MiBAndRejectsOver20GiB() = runBlocking {
         bytes = ByteArray(SyncConfig.MULTIPART_MAX_BYTES.toInt() + 3) { (it % 251).toByte() }
         checksum = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -291,6 +333,7 @@ class ResumableUploadTest {
         val job = ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
             uri.toString(), "manual.bin", bytes.size.toLong(), "application/octet-stream", 2, 7, false,
             checksum, requestId, status = ManualUploadJob.RUNNING, operationId = java.util.UUID.randomUUID().toString())
+        pauseControl().setPaused(true)
         loseCreate = true
         assertEquals(ResumableResult.Retry, uploader.manual(job, WorkBudget.UNLIMITED, { false }, { }))
         losePatch = true

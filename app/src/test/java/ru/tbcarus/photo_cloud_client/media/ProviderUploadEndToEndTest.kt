@@ -280,7 +280,9 @@ class ProviderUploadEndToEndTest {
     fun permissionGrantInSettingsStartsProviderWithoutWaitingForPeriodic() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         val image = media.add(image(1, "photo-1"))
-        val viewModel = SettingsViewModel(coordinator, scheduler, org.mockito.Mockito.mock(ru.tbcarus.photo_cloud_client.core.server.ServerPreferences::class.java))
+        val preferences = ru.tbcarus.photo_cloud_client.core.server.ServerPreferences(context)
+        val viewModel = SettingsViewModel(coordinator, scheduler, AutomaticBackupPause(preferences),
+            org.mockito.Mockito.mock(ru.tbcarus.photo_cloud_client.backup.FolderBackupScheduler::class.java), preferences)
 
         viewModel.onMediaPermissionGranted()
 

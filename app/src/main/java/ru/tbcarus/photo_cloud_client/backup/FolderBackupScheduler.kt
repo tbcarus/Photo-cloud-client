@@ -9,6 +9,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkInfo
+import androidx.work.await
 import androidx.work.workDataOf
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
@@ -28,6 +30,7 @@ open class FolderBackupScheduler @Inject constructor(
         const val WORK_NAME = "folder_backup"
         const val PERIODIC_WORK_NAME = "folder_backup_periodic"
         const val ONE_TIME_TAG = "folder_backup_one_time"
+        const val FULL_SCAN_TAG = "folder_backup_full_scan"
         private const val PERIODIC_INTERVAL_MINUTES = 30L
     }
 
@@ -43,6 +46,13 @@ open class FolderBackupScheduler @Inject constructor(
     /** Вход может обогнать завершение остановленного Worker: KEEP потерял бы запуск новой сессии. */
     open fun resume() {
         workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request(fullScan = true))
+    }
+
+    /** Не теряет новый обход за завершающимся Worker и не дублирует уже ожидающий полный обход. */
+    suspend fun signalResume() {
+        val work = workManager.getWorkInfosForUniqueWork(WORK_NAME).await()
+        if (work.any { FULL_SCAN_TAG in it.tags && (it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED) }) return
+        workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request(fullScan = true)).await()
     }
 
     /**
@@ -68,5 +78,6 @@ open class FolderBackupScheduler @Inject constructor(
         .setConstraints(network)
         .setInputData(workDataOf(FolderBackupWorker.KEY_FULL_SCAN to fullScan))
         .addTag(ONE_TIME_TAG)
+        .apply { if (fullScan) addTag(FULL_SCAN_TAG) }
         .build()
 }

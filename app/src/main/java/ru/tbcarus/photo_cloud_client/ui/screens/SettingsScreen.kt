@@ -1,33 +1,16 @@
 package ru.tbcarus.photo_cloud_client.ui.screens
 
 import android.Manifest
+import androidx.compose.material3.*
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -43,18 +26,39 @@ import ru.tbcarus.photo_cloud_client.media.videoAccess
 import ru.tbcarus.photo_cloud_client.media.videoPermissionRequest
 import ru.tbcarus.photo_cloud_client.media.videoReadPermission
 import ru.tbcarus.photo_cloud_client.ui.components.OnResumeEffect
-import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupSection
 import ru.tbcarus.photo_cloud_client.ui.screens.settings.SettingsViewModel
 
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import ru.tbcarus.photo_cloud_client.R
+import ru.tbcarus.photo_cloud_client.BuildConfig
+import ru.tbcarus.photo_cloud_client.ui.screens.auth.AuthViewModel
+import ru.tbcarus.photo_cloud_client.ui.components.ViewModeOptions
+import ru.tbcarus.photo_cloud_client.ui.components.label
+import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
+
 /**
- * Единственное место запроса разрешений на медиа и геоданные.
+ * Настройки и запросы разрешений на медиа и геоданные.
  * Состояние не хранится: оно читается у Android при открытии экрана, после ответа на запрос
  * и при каждом возврате в приложение. Запросы — только по нажатию; отзыв — только в настройках Android.
  */
 @Composable
 fun SettingsScreen(
     onOpenNetwork: () -> Unit,
-    onOpenAccount: () -> Unit,viewModel: SettingsViewModel = hiltViewModel()) {
+    onOpenAccount: () -> Unit,
+    onOpenCamera: () -> Unit = {},
+    onOpenFolders: () -> Unit = {},
+    viewModel: SettingsViewModel = hiltViewModel(),
+    authViewModel: AuthViewModel = hiltViewModel()
+) {
     val context = LocalContext.current
     var photoAccess by remember { mutableStateOf(context.mediaAccess()) }
     var videoAccess by remember { mutableStateOf(context.videoAccess()) }
@@ -108,10 +112,44 @@ fun SettingsScreen(
 
     OnResumeEffect { refresh() }
 
-    Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Button(onClick = onOpenNetwork, modifier = Modifier.fillMaxWidth()) { Text("Сервер") }
-        Button(onClick = onOpenAccount, modifier = Modifier.fillMaxWidth()) { Text("Аккаунт") }
-        Spacer(Modifier.height(24.dp))
+    val account by authViewModel.uiState.collectAsState()
+    val connection by viewModel.connection.collectAsState()
+    val paused by viewModel.paused.collectAsState()
+    val saving by viewModel.saving.collectAsState()
+    val error by viewModel.error.collectAsState()
+    val libraryView by viewModel.libraryView.collectAsState()
+    val cameraView by viewModel.cameraView.collectAsState()
+    val phoneView by viewModel.phoneView.collectAsState()
+    var logout by rememberSaveable { mutableStateOf(false) }
+    val address = listOfNotNull(connection.first, connection.second).joinToString(":").ifBlank { "Адрес не задан" }
+    val policy = if (networkMode == BackupNetworkMode.WIFI_ONLY) "Только Wi-Fi" else "Wi-Fi и мобильная сеть"
+    SettingsSections(
+        summaries = listOf(account.userEmail ?: "Вход в аккаунт", address,
+            if (paused) stringResource(R.string.backup_paused) else policy,
+            "Фото, видео и геоданные", "Представления файлов", "PhotoCloud ${BuildConfig.VERSION_NAME}")
+    ) { section ->
+        when (section) {
+            0 -> {
+                Text(account.userEmail ?: "Вы не вошли в аккаунт", style = MaterialTheme.typography.bodyLarge)
+                if (account.isLoggedIn) TextButton(onClick = { logout = true }, enabled = account.status != ru.tbcarus.photo_cloud_client.ui.components.ConnectionStatus.LOADING) { Text("Выйти") }
+                else TextButton(onClick = onOpenAccount) { Text("Войти") }
+            }
+            1 -> {
+                Text(address)
+                TextButton(onClick = onOpenNetwork) { Text("Изменить и проверить адрес") }
+            }
+            2 -> {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Приостановить резервное копирование", Modifier.weight(1f))
+                    Switch(checked = paused, onCheckedChange = viewModel::setPaused, enabled = !saving)
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (paused) ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(true)
+                NetworkModeSection(networkMode, viewModel::setBackupNetworkMode)
+                TextButton(onClick = onOpenCamera) { Text("Камера") }
+                TextButton(onClick = onOpenFolders) { Text("Подключённые папки") }
+            }
+            3 -> {
         PhotoAccessSection(
             access = photoAccess,
             blocked = photoRequest.blocked,
@@ -142,11 +180,27 @@ fun SettingsScreen(
             },
             onOpenSettings = { context.startActivity(context.appSettingsIntent()) }
         )
-        Spacer(Modifier.height(24.dp))
-        NetworkModeSection(networkMode, viewModel::setBackupNetworkMode)
-        Spacer(Modifier.height(24.dp))
-        FolderBackupSection()
+
+                TextButton(onClick = { context.startActivity(context.appSettingsIntent()) }) { Text("Настройки приложения в Android") }
+            }
+            4 -> {
+                AppearanceChoice("Облачные папки", libraryView) { viewModel.selectView(it, 0) }
+                AppearanceChoice("Папка Camera", cameraView) { viewModel.selectView(it, 1) }
+                AppearanceChoice("Папки на телефоне", phoneView, gallery = false) { viewModel.selectView(it, 2) }
+            }
+            5 -> {
+                Text("PhotoCloud", style = MaterialTheme.typography.titleMedium)
+                Text("Версия ${BuildConfig.VERSION_NAME}")
+                Text("Номер сборки ${BuildConfig.VERSION_CODE}")
+            }
+        }
     }
+    if (logout) AlertDialog(onDismissRequest = { logout = false },
+        title = { Text("Выйти из аккаунта?") },
+        text = { Text("Передачи будут остановлены. Локальные очереди, история и настройки сохранятся.") },
+        confirmButton = { TextButton(onClick = { logout = false; authViewModel.logout() }) { Text("Выйти") } },
+        dismissButton = { TextButton(onClick = { logout = false }) { Text("Отмена") } })
+
 }
 
 @Composable
@@ -264,8 +318,8 @@ private fun GrantedButton(text: String) {
         onClick = {},
         enabled = false,
         colors = ButtonDefaults.buttonColors(
-            disabledContainerColor = Color(0xFF2E7D32),
-            disabledContentColor = Color.White
+            disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -331,4 +385,56 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+internal fun SettingsSections(summaries: List<String>, content: @Composable ColumnScope.(Int) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf<Int?>(null) }
+    val scroll = rememberScrollState()
+    val positions = remember { mutableMapOf<Int, Int>() }
+    val titles = listOf("Аккаунт", "Сервер", "Резервное копирование", "Разрешения", "Внешний вид", "О приложении")
+    val icons = listOf(Icons.Default.AccountCircle, Icons.Default.Dns, Icons.Default.CloudUpload,
+        Icons.Default.Security, Icons.Default.GridView, Icons.Default.Info)
+    LaunchedEffect(expanded) {
+        expanded?.let { index ->
+            withFrameNanos { }
+            scroll.animateScrollTo(positions[index] ?: 0)
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        titles.forEachIndexed { index, title ->
+            if (index > 0 && index % 2 == 0) Spacer(Modifier.height(16.dp))
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+                    .onGloballyPositioned { positions[index] = it.positionInParent().y.toInt() }) {
+                Column {
+                    Row(Modifier.fillMaxWidth().clickable { expanded = if (expanded == index) null else index }
+                        .testTag("settings-section-$index").padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(icons[index], null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium)
+                            Text(summaries[index], style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(if (expanded == index) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            if (expanded == index) "Свернуть" else "Раскрыть")
+                    }
+                    if (expanded == index) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                        .testTag("settings-content-$index"), verticalArrangement = Arrangement.spacedBy(8.dp)) { content(index) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceChoice(title: String, mode: LibraryViewMode, gallery: Boolean = true, onSelect: (LibraryViewMode) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) { Text(mode.label()) }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            ViewModeOptions(mode, gallery) { expanded = false; onSelect(it) }
+        }
+    }
 }

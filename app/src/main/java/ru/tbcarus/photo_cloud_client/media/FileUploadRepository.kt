@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.media
 
+import ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
+
 import ru.tbcarus.photo_cloud_client.api.FileService
 import android.content.Context
 import android.net.Uri
@@ -43,6 +45,7 @@ class FileUploadRepository @Inject constructor(
     private val streamOpener: MediaStreamOpener
 ) {
 
+    @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var resumableUpload: ResumableUpload
     @ApplicationContext @Inject lateinit var appContext: Context
     @Inject lateinit var automaticBackupNetwork: AutomaticBackupNetwork
@@ -85,6 +88,7 @@ class FileUploadRepository @Inject constructor(
     }
 
     private suspend fun runUpload(folderId: Long, budget: WorkBudget, isPaused: suspend () -> Boolean): UploadOutcome {
+        if (::backupPause.isInitialized && backupPause.isPaused()) return UploadOutcome.Success(UploadResult(0, 0, 0, 0, 0))
         // Возвращаем зависшие UPLOADING-записи после возможного падения приложения.
         mediaFileDao.resetStatus(
             sourceStatus = MediaFileStatus.UPLOADING,
@@ -115,7 +119,7 @@ class FileUploadRepository @Inject constructor(
                     break
                 }
                 // Пауза ручной сверки: уже отправленный файл завершён, следующий не берётся.
-                if (isPaused()) {
+                if (isPaused() || (::backupPause.isInitialized && backupPause.isPaused())) {
                     Log.i(TAG, "Camera upload приостановлен ручной сверкой — очередь сохранена")
                     stopped = true
                     break
@@ -214,6 +218,9 @@ class FileUploadRepository @Inject constructor(
 
                 val response = try {
                     sendWithSingleRetry(file, folderIdPart, budget)
+                } catch (_: AutomaticBackupPause.Paused) {
+                    mediaFileDao.updateStatusIfUnchanged(file, MediaFileStatus.UPLOADING, MediaFileStatus.PENDING_UPLOAD)
+                    return UploadOutcome.Success(UploadResult(attempted, succeeded, failed, 0, rehashQueued))
                 } catch (e: IOException) {
                     // Повтор не удался или не начат → transient, возвращаем файл в очередь; повтор — WorkManager.
                     Log.w(TAG, "Сетевая ошибка upload, файл возвращён в очередь, mediaStoreId=${file.mediaStoreId}", e)
@@ -302,8 +309,10 @@ class FileUploadRepository @Inject constructor(
         val filePart = createFilePart(file)
         val capturedAtPart = file.videoCapturedAt()?.toRequestBody("text/plain".toMediaTypeOrNull())
         try {
-            return fileService().uploadFile(filePart, folderIdPart, capturedAtPart).execute()
+            val call = fileService().uploadFile(filePart, folderIdPart, capturedAtPart)
+            return if (::backupPause.isInitialized) backupPause.sendFirst(call) else call.execute()
         } catch (e: IOException) {
+            if (e is AutomaticBackupPause.Paused) throw e
             Log.w(TAG, "Сетевая ошибка upload, mediaStoreId=${file.mediaStoreId}: ${e.javaClass.name}: ${e.message}")
             currentCoroutineContext().ensureActive()
             if (budget.isExhausted()) throw e

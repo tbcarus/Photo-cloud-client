@@ -1,5 +1,7 @@
 package ru.tbcarus.photo_cloud_client.media
 
+import ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -52,6 +54,7 @@ class ResumableUpload @Inject constructor(
     private val source: CameraUploadSource,
     private val wifi: WifiUploadNetwork
 ) {
+    @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var automaticBackupNetwork: AutomaticBackupNetwork
     @Inject lateinit var safSource: SafUploadSource
     @Inject lateinit var manualSource: ManualUploadSource
@@ -258,6 +261,7 @@ class ResumableUpload @Inject constructor(
     private suspend fun transfer(initial: UploadSessionRecord, account: BackupAccount, bytes: UploadByteSource, budget: WorkBudget,
                                  isPaused: suspend () -> Boolean, onOffset: suspend (Long) -> Unit = {}): ResumableResult {
         var record = initial
+        var admitted = record.sourceKind == "MANUAL"
         var progressed = false
         var finalizingPolls = 0
         var lastConflictOffset: Long? = null
@@ -275,11 +279,13 @@ class ResumableUpload @Inject constructor(
                 CameraSourceState.Current -> Unit
             }
             val remote = try {
-                val response = if (record.serverSessionId == null) {
-                    (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).create(record.createRequest()).await()
+                val call = if (record.serverSessionId == null) {
+                    (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).create(record.createRequest())
                 } else {
-                    (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).get(record.serverSessionId).await()
+                    (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).get(record.serverSessionId)
                 }
+                val response = if (!admitted && ::backupPause.isInitialized) backupPause.sendFirst(call) else call.await()
+                admitted = true
                 if (response.code() == 404 && record.serverSessionId != null) {
                     sessions.delete(record.clientRequestId)
                     return pending()
@@ -290,6 +296,8 @@ class ResumableUpload @Inject constructor(
                     return if (result == ResumableResult.Retry) pending() else result
                 }
                 response.body()?.valid(record.size) ?: return pending()
+            } catch (_: AutomaticBackupPause.Paused) {
+                return ResumableResult.Progress
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

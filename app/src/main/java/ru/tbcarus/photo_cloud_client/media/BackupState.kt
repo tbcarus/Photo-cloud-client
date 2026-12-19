@@ -52,7 +52,8 @@ data class BackupState(
     val isRunning: Boolean,
     val counters: MediaFileCounters,
     val lastScanAt: Long?,
-    val lastUploadAt: Long?
+    val lastUploadAt: Long?,
+    val userPaused: Boolean = false
 )
 
 /**

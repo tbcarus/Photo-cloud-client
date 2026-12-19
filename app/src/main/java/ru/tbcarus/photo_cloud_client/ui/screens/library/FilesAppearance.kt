@@ -37,19 +37,24 @@ internal val FilesColorScheme = lightColorScheme(
 
 @Composable
 internal fun BackupSummary(state: BackupState?, onOpenActivity: () -> Unit) {
-    val attention = state?.phase == BackupPhase.ATTENTION_REQUIRED
-    Surface(shape = RoundedCornerShape(16.dp), color = if (attention) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable(onClick = onOpenActivity).testTag("backup-summary").heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Icon(if (attention) Icons.Default.WarningAmber else Icons.Default.CloudSync, contentDescription = null,
-                tint = if (attention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(state?.let(::backupTitle) ?: "Получаем состояние…",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column {
+        if (state?.userPaused == true) Box(Modifier.clickable(onClick = onOpenActivity).padding(vertical = 4.dp)) {
+            ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(true)
+        }
+        val attention = state?.phase == BackupPhase.ATTENTION_REQUIRED
+        Surface(shape = RoundedCornerShape(16.dp), color = if (attention) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(onClick = onOpenActivity).testTag("backup-summary").heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Icon(if (attention) Icons.Default.WarningAmber else Icons.Default.CloudSync, contentDescription = null,
+                    tint = if (attention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(state?.let(::backupTitle) ?: "Получаем состояние…",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Открыть Активность")
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Открыть Активность")
         }
     }
 }
