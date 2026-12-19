@@ -25,7 +25,7 @@ import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
-// Нативный SQLite корректно переоткрывает файловую БД с WAL на Windows.
+// Нативный SQLite проверяет переоткрытие файловой БД с WAL.
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class FolderUploadPreparationTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
@@ -35,7 +35,8 @@ class FolderUploadPreparationTest {
     private fun file(id: String, size: Long = 3) = DocumentRow(id, "$id.jpg", "image/jpeg", size, 0, 1)
 
     private inner class Fixture : AutoCloseable {
-        val name = "folder-${UUID.randomUUID()}.db"
+        // Robolectric включает имя теста в путь: короткое имя оставляет место для файлов WAL на Windows.
+        val name = "f-${UUID.randomUUID().toString().take(8)}.db"
         var db = AppDatabase.build(context, name)
         val account = MutableStateFlow<BackupAccount?>(owner)
         val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
