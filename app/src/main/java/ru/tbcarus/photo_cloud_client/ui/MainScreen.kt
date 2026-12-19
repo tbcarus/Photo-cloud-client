@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -56,6 +57,7 @@ fun MainScreen(
     libraryViewModel: LibraryViewModel,
     notificationsViewModel: NotificationsViewModel
 ) {
+    DownloadDestinationHandler(libraryViewModel)
     val authViewModel: AuthViewModel = hiltViewModel()
     val network by networkViewModel.uiState.collectAsState()
     val auth by authViewModel.uiState.collectAsState()
@@ -150,12 +152,13 @@ private fun MainContent(
                             Routes.FolderActivity -> "Папки"
                             Routes.FolderDetails -> "Подробности папки"
                             Routes.TransferActivity -> "Передачи"
+                            Routes.TransferDetails -> "Подробности передачи"
                             else -> "Photo Cloud"
                         }) },
                         navigationIcon = {
                             if ((currentRoute in listOf(Routes.Network, Routes.Login, Routes.Notifications) || currentRoute in Routes.activityDetails) &&
                                 currentRoute != startDestination) {
-                                if (currentRoute in listOf(Routes.CameraActivity, Routes.CameraAllFiles, Routes.FolderActivity, Routes.FolderDetails)) {
+                                if (currentRoute in listOf(Routes.CameraActivity, Routes.CameraAllFiles, Routes.FolderActivity, Routes.FolderDetails, Routes.TransferActivity, Routes.TransferDetails)) {
                                     IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
                                 } else {
                                     TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
@@ -203,5 +206,24 @@ private fun MainContent(
         LibraryPdfViewer(libraryViewModel)
         LibraryExternalOpen(libraryViewModel)
         }
+    }
+}
+
+/** Регистрация результата живёт вне стека вкладок и ключа текущей сессии. */
+@Composable
+private fun DownloadDestinationHandler(libraryViewModel: LibraryViewModel) {
+    val transfer by libraryViewModel.transferState.collectAsState()
+    var savingId by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<Long?>(null) }
+    val createDocument = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        savingId?.let { libraryViewModel.saveDownload(it, uri) }
+        savingId = null
+    }
+    LaunchedEffect(transfer, savingId) {
+        val awaiting = transfer as? ru.tbcarus.photo_cloud_client.transfer.TransferState.AwaitingDestination ?: return@LaunchedEffect
+        if (savingId != null) return@LaunchedEffect
+        savingId = awaiting.id
+        createDocument.launch(awaiting.fileName)
     }
 }

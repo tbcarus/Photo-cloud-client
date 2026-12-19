@@ -31,7 +31,8 @@ data class ManualUploadJob(
     val createdAt: Long = System.currentTimeMillis(),
     val operationId: String,
     val destinationName: String? = null,
-    val destinationPath: List<Long> = emptyList()
+    val destinationPath: List<Long> = emptyList(),
+    val relativePath: String? = null
 ) {
     companion object {
         const val QUEUED = "QUEUED"
@@ -48,6 +49,9 @@ data class ManualUploadJob(
 
 @Dao
 interface ManualUploadDao {
+    @Query("SELECT uri FROM manual_upload_jobs")
+    suspend fun allUris(): List<String>
+
     @Insert
     suspend fun insert(jobs: List<ManualUploadJob>)
 

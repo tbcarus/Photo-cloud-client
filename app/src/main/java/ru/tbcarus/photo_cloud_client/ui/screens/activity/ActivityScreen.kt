@@ -28,8 +28,7 @@ fun ActivityScreen(camera: FilesViewModel, folders: FolderBackupViewModel, libra
                    onCamera: () -> Unit, onFolders: () -> Unit, onTransfers: () -> Unit) {
     val cameraState by camera.uiState.collectAsState()
     val folderState by folders.uiState.collectAsState()
-    val jobs by library.manualUploads.collectAsState()
-    val transfer by library.transferState.collectAsState()
+    val operations by library.operations.collectAsState()
     val context = LocalContext.current
     OnResumeEffect {
         camera.onMediaAccessChecked(context.hasAnyMediaReadPermission())
@@ -38,7 +37,7 @@ fun ActivityScreen(camera: FilesViewModel, folders: FolderBackupViewModel, libra
     LaunchedEffect(Unit) {
         if (camera.isAutoSyncConfigured() && context.hasAnyMediaReadPermission()) camera.ensureAutoSyncStarted()
     }
-    ActivityContent(cameraSummary(cameraState), foldersSummary(folderState), transfersSummary(jobs, transfer),
+    ActivityContent(cameraSummary(cameraState), foldersSummary(folderState), transfersSummary(operations),
         onCamera, onFolders, onTransfers)
 }
 

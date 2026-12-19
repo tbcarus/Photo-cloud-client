@@ -64,10 +64,10 @@ class ActivityAppearanceTest {
             folders.value = folders.value.copy(sources = listOf(source))
             jobs.value = listOf(ManualUploadJob.RUNNING, ManualUploadJob.QUEUED, ManualUploadJob.QUEUED).mapIndexed { i, status ->
                 ManualUploadJob("$i", "http://fixture.invalid/", "test", "content://fixture/$i", "$i.jpg", 1,
-                    "image/jpeg", null, 1, false, status = status)
+                    "image/jpeg", null, 1, false, status = status, operationId = "appearance-$i")
             }
         }
-        compose.onNodeWithText("Выполняется: 1, ожидают: 2").assertIsDisplayed()
+        compose.onNodeWithText("В обработке: 1 · Ожидают: 2").assertIsDisplayed()
         screenshot("02-active")
         compose.runOnIdle {
             camera.value = camera.value.copy(backupState = camera.value.backupState!!.copy(phase = BackupPhase.WAITING, isRunning = false))

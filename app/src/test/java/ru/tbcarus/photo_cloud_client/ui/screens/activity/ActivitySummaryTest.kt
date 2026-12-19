@@ -75,12 +75,12 @@ class ActivitySummaryTest {
         val statuses = listOf(ManualUploadJob.RUNNING, ManualUploadJob.VERIFYING, ManualUploadJob.QUEUED,
             ManualUploadJob.UNCERTAIN, ManualUploadJob.CANCEL_PENDING, ManualUploadJob.RETRY_PENDING)
         val summary = transfersSummary(statuses.map(::job), TransferState.Idle)
-        assertEquals("Выполняется: 2, ожидают: 4", summary.text)
-        assertNull(summary.warning)
+        assertEquals("В обработке: 2 · Ожидают: 3 · Требуют внимания: 1", summary.text)
+        assertNotNull(summary.warning)
         assertNotNull(transfersSummary(statuses.map(::job) + job(ManualUploadJob.FAILED), TransferState.Idle).warning)
     }
     @Test fun otherTransfersAndResultsRemainVisible() {
-        assertEquals("Выполняется: 1, ожидают: 0", transfersSummary(emptyList(), TransferState.Running(1, TransferKind.DOWNLOAD, 1, 1, null, 0, null)).text)
+        assertEquals("В обработке: 1", transfersSummary(emptyList(), TransferState.Running(1, TransferKind.DOWNLOAD, 1, 1, null, 0, null)).text)
         assertNotNull(transfersSummary(emptyList(), TransferState.AwaitingDestination(1, "file")).warning)
         assertEquals("Нет текущих передач", transfersSummary(emptyList(), TransferState.Finished(1, TransferKind.DOWNLOAD)).text)
         assertNotNull(transfersSummary(emptyList(), TransferState.Finished(1, TransferKind.UPLOAD,

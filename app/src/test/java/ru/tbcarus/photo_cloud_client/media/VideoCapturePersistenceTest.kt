@@ -29,7 +29,7 @@ class VideoCapturePersistenceTest {
         try {
             val db = AppDatabase.build(context, name)
             try {
-                assertEquals(16, db.openHelper.readableDatabase.version)
+                assertEquals(17, db.openHelper.readableDatabase.version)
                 val media = db.mediaFileDao().getByUri("content://video/1")!!
                 assertEquals(MediaFileStatus.PENDING_UPLOAD, media.status)
                 assertNull(media.dateTaken)

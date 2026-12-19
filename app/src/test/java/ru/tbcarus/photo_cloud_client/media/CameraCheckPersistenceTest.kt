@@ -53,7 +53,7 @@ class CameraCheckPersistenceTest {
 
         val db = AppDatabase.build(context, DB_NAME)
         try {
-            assertEquals(16, db.openHelper.readableDatabase.version)
+            assertEquals(17, db.openHelper.readableDatabase.version)
             assertEquals(MediaFileStatus.SYNCED, db.mediaFileDao().getAll().first().single().status)
             assertNull(db.cameraCheckDao().get())
             assertEquals(CameraCheckCounts(), db.cameraCheckDao().counts())

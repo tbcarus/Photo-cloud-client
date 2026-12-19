@@ -42,7 +42,7 @@ class ActivityNavigationTest {
             waitFor(hasTestTag("activity-Камера"))
             compose.onNodeWithText("Нет подключённых папок").assertExists()
             compose.onNodeWithText("Нет текущих передач").assertExists()
-            for ((title, detail) in listOf("Камера" to "Проверить копии", "Папки" to "Добавить папку", "Передачи" to "Нет текущих передач")) {
+            for ((title, detail) in listOf("Камера" to "Проверить копии", "Папки" to "Добавить папку", "Передачи" to "Нет передач")) {
                 compose.onNodeWithTag("activity-$title").performClick()
                 waitFor(hasText(detail))
                 if (title == "Камера") {
@@ -51,8 +51,7 @@ class ActivityNavigationTest {
                     compose.onNodeWithContentDescription("Назад").performClick()
                     waitFor(hasText("Проверка резервных копий"))
                 }
-                if (title == "Камера" || title == "Папки") compose.onNodeWithContentDescription("Назад").performClick()
-                else compose.onNodeWithText("Назад").performClick()
+                compose.onNodeWithContentDescription("Назад").performClick()
                 waitFor(hasTestTag("activity-Камера"))
             }
             val db = AppDatabase.getInstance(context)
@@ -66,19 +65,23 @@ class ActivityNavigationTest {
                     registrationError = null, accessState = SourceAccess.PERMISSION_LOST, createdAt = 1))
                 db.manualUploadDao().insert(listOf(ManualUploadJob("ui05a", url, "ui03a@example.test",
                     "content://fixture/file", "Test.jpg", 1, "image/jpeg", null, 1, false,
-                    status = ManualUploadJob.FAILED, error = "Нет доступа к файлу")))
+                    status = ManualUploadJob.FAILED, error = "Нет доступа к файлу", operationId = "ui05a")))
             }
             waitFor(hasText("Камера на паузе: требуется решение по проверке копий"))
             waitFor(hasText("Папки: требуется восстановить доступ"))
-            waitFor(hasText("Передачи: ошибок загрузки — 1"))
+            waitFor(hasText("Передачи требуют внимания: 1"))
             compose.onNodeWithText("Камера на паузе: требуется решение по проверке копий").performClick()
             waitFor(hasText("Показать результат"))
             compose.onNodeWithText("Отказаться от проверки").assertExists()
             compose.onNodeWithContentDescription("Назад").performClick()
             compose.onNodeWithTag("activity-Передачи").performClick()
+            waitFor(hasText("Test.jpg"))
+            compose.onNodeWithText("Test.jpg").performClick()
             waitFor(hasText("Повторить"))
-            compose.onNodeWithText("Убрать").performClick()
-            compose.onNodeWithText("Назад").performClick()
+            compose.onNodeWithText("Удалить запись").performClick()
+            compose.onNodeWithContentDescription("Назад").performClick()
+            waitFor(hasText("Нет передач"))
+            compose.onNodeWithContentDescription("Назад").performClick()
             waitFor(hasText("Нет текущих передач"))
             compose.onNodeWithText("Папки: требуется восстановить доступ").performClick()
             waitFor(hasTestTag("folder-list"))

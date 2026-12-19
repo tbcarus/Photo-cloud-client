@@ -80,6 +80,25 @@ class TransferManagerTest {
         assertTrue(documents.deleted.isEmpty())
     }
 
+    @Test fun staleDestinationResultCannotSaveNewDownload() {
+        val file = remote.file(1, "a.txt", "abc".toByteArray())
+        val manager = manager()
+        manager.download(file)
+        advanceUntilIdle()
+        val old = manager.state.value as TransferState.AwaitingDestination
+        manager.cancel()
+        manager.download(file)
+        advanceUntilIdle()
+        val current = manager.state.value as TransferState.AwaitingDestination
+        assertTrue(old.id != current.id)
+        manager.saveDownload(old.id, documents.output())
+        advanceUntilIdle()
+        assertEquals(current, manager.state.value)
+        assertTrue(documents.outputs.values.all { it.size() == 0 })
+        manager.saveDownload(current.id, null)
+        assertTrue(manager.finished.cancelled)
+    }
+
     @Test
     fun declinedDestinationRemovesTemp() {
         val file = remote.file(1, "a.txt", "abc".toByteArray())

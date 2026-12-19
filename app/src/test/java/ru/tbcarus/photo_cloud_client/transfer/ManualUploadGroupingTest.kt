@@ -30,9 +30,11 @@ class ManualUploadGroupingTest {
         var db = AppDatabase.build(context, name)
         val account = MutableStateFlow<BackupAccount?>(alice)
         val released = mutableListOf<String>()
+        var beforePersist: (() -> Unit)? = null
         val docs = object : LocalDocuments(context) {
-            override fun persistRead(uri: Uri) { }
+            override fun persistRead(uri: Uri) { beforePersist?.invoke() }
             override fun releaseRead(uri: Uri) { released += uri.toString() }
+            override fun releaseTreeRead(uri: Uri) { released += treePermissionUri(uri).toString() }
             override fun describe(uri: Uri) = LocalFile(uri, uri.lastPathSegment, 10, "image/jpeg")
             override fun lastModified(uri: Uri): Long = 1
         }
@@ -41,7 +43,7 @@ class ManualUploadGroupingTest {
             override fun observe(): Flow<BackupAccount?> = account
         }
         fun queue() = ManualUploadQueue(db.manualUploadDao(), accounts, docs, Mockito.mock(TransferRemote::class.java),
-            Mockito.mock(ResumableUpload::class.java), Mockito.mock(ManualUploadScheduler::class.java))
+            Mockito.mock(ResumableUpload::class.java), Mockito.mock(ManualUploadScheduler::class.java), db.folderUploadDao(), db.backupSourceDao())
         suspend fun jobs() = db.manualUploadDao().observeAll().first()
         fun close() { db.close(); context.deleteDatabase(name) }
     }
@@ -186,6 +188,102 @@ class ManualUploadGroupingTest {
             assertTrue(queue.observeOperations().first().isEmpty())
             f.account.value = alice.copy(serverUrl = newUrl)
             assertEquals(persisted.copy(serverUrl = newUrl), queue.observeOperations().first().single().jobs.single())
+        } finally { f.close() }
+    }
+
+    @Test fun folderHistoryClearsAtomicallyAndRetainsTreeForOtherAccountsAndChildren() = runBlocking {
+        val f = Fixture()
+        try {
+            val tree = "content://test/tree/root"
+            val child = "content://test/tree/root/document/child"
+            val folders = f.db.folderUploadDao()
+            val queue = f.queue()
+            val prep = FolderUploadPreparation("tree-op", alice.serverUrl, alice.accountId, tree, "Root", 7, false,
+                "Поездка", listOf(1, 7), state = FolderUploadPreparation.PREPARING)
+            folders.insert(prep)
+            val file = ManualUploadJob("tree-file", alice.serverUrl, alice.accountId, child, "x", 1, null, null,
+                8, false, status = ManualUploadJob.COMPLETED, operationId = prep.operationId)
+            folders.handoff(prep.operationId, listOf(file))
+            val other = file.copy(id = "other", operationId = "other", accountId = "bob", status = ManualUploadJob.QUEUED)
+            f.db.manualUploadDao().insert(listOf(other))
+            queue.dismissOperation(prep.operationId)
+            assertNull(folders.get(prep.operationId))
+            assertNull(f.db.manualUploadDao().get(file.id))
+            assertTrue(f.released.isEmpty())
+            f.account.value = alice.copy(accountId = "bob")
+            queue.cancel(other.id)
+            queue.dismissOperation(other.operationId)
+            assertTrue(tree in f.released)
+        } finally { f.close() }
+    }
+
+    @Test fun folderCleanupPreservesErrorsAndAutomaticSources() = runBlocking {
+        val f = Fixture()
+        try {
+            val tree = "content://test/tree/root"
+            val folders = f.db.folderUploadDao()
+            val queue = f.queue()
+            val prep = FolderUploadPreparation("tree-op", alice.serverUrl, alice.accountId, tree, "Root", 7, false,
+                "Поездка", listOf(1, 7), state = FolderUploadPreparation.PREPARING)
+            folders.insert(prep)
+            val file = ManualUploadJob("tree-file", alice.serverUrl, alice.accountId, "$tree/document/child", "x", 1,
+                null, null, 8, false, status = ManualUploadJob.FAILED, operationId = prep.operationId)
+            folders.handoff(prep.operationId, listOf(file))
+            queue.dismissCompletedOperations()
+            assertNotNull(folders.get(prep.operationId))
+            assertNotNull(f.db.manualUploadDao().get(file.id))
+            f.db.backupSourceDao().insert(BackupSource(sourceUuid = "auto", treeUri = tree, localName = "Root",
+                serverName = "Root", serverRootFolderId = 8, serverUrl = "other-server", accountId = "bob",
+                registrationState = RegistrationState.ACTIVE, registrationError = null,
+                accessState = SourceAccess.AVAILABLE, createdAt = 1))
+            queue.cancel(file.id)
+            queue.dismissCompletedOperations()
+            assertNull(folders.get(prep.operationId))
+            assertTrue(f.released.isEmpty())
+        } finally { f.close() }
+    }
+
+    @Test fun concurrentEnqueueAndCleanupNeverReleaseNewConsumersGrant() = runBlocking {
+        val f = Fixture()
+        try {
+            val queue = f.queue()
+            val uri = Uri.parse("content://test/shared")
+            queue.enqueue(destination, listOf(uri))
+            val old = f.jobs().single()
+            f.db.manualUploadDao().setStatus(old.id, ManualUploadJob.COMPLETED)
+            coroutineScope {
+                val entered = CompletableDeferred<Unit>()
+                val proceed = CompletableDeferred<Unit>()
+                f.beforePersist = {
+                    entered.complete(Unit)
+                    runBlocking { withTimeout(5_000) { proceed.await() } }
+                }
+                val enqueue = async(Dispatchers.IO) { queue.enqueue(destination, listOf(uri)) }
+                withTimeout(5_000) { entered.await() }
+                // Новый потребитель уже получает grant, но его запись ещё не видна в Room.
+                val cleanup = async(start = CoroutineStart.UNDISPATCHED) { queue.dismissOperation(old.operationId) }
+                try { assertNull(withTimeoutOrNull(200) { cleanup.await() }) }
+                finally { proceed.complete(Unit) }
+                enqueue.await()
+                cleanup.await()
+            }
+            assertEquals(1, f.jobs().size)
+            assertTrue(f.released.isEmpty())
+        } finally { f.close() }
+    }
+
+    @Test fun emptyTreeHistoryReleasesExactlyOneGrantWithoutFileJobs() = runBlocking {
+        val f = Fixture()
+        try {
+            val tree = "content://test/tree/root"
+            val dao = f.db.folderUploadDao()
+            dao.insert(FolderUploadPreparation("empty", alice.serverUrl, alice.accountId, tree, "Empty", 7, false,
+                "Поездка", listOf(1, 7), state = FolderUploadPreparation.PREPARING))
+            assertTrue(dao.handoff("empty", emptyList()))
+            assertTrue(f.jobs().isEmpty())
+            f.queue().dismissCompletedOperations()
+            assertNull(dao.get("empty"))
+            assertEquals(listOf(tree), f.released)
         } finally { f.close() }
     }
 }

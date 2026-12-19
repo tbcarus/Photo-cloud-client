@@ -14,6 +14,9 @@ interface BackupSourceDao {
     """)
     suspend fun publicationError(serverUrl: String, accountId: String, sourceUuid: String?, reason: String)
 
+    @Query("SELECT treeUri FROM backup_sources")
+    suspend fun allTreeUris(): List<String>
+
     @Insert
     suspend fun insert(source: BackupSource): Long
 

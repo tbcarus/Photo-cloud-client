@@ -54,7 +54,7 @@ class ServerAddressAndLogoutTest {
             db.backupSourceDao().insert(source)
             val job = ManualUploadJob("job", oldUrl, account, "content://test/file", "file.bin", 100,
                 null, 1, 7, false, checksum = "a".repeat(64), sessionRequestId = "request", confirmedOffset = 40,
-                status = ManualUploadJob.RUNNING, createdAt = 1)
+                status = ManualUploadJob.RUNNING, createdAt = 1, operationId = "logout")
             db.manualUploadDao().insert(listOf(job, job.copy(id = "other", accountId = "other-account"),
                 job.copy(id = "done", status = ManualUploadJob.COMPLETED)))
             val session = UploadSessionRecord("request", oldUrl, account, "MANUAL", "job", job.uri,

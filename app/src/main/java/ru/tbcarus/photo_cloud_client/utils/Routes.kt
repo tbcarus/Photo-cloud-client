@@ -12,7 +12,8 @@ object Routes {
     const val FolderActivity = "activity/folders"
     const val FolderDetails = "activity/folders/{sourceId}"
     const val TransferActivity = "activity/transfers"
-    val activityDetails = setOf(CameraActivity, CameraAllFiles, FolderActivity, FolderDetails, TransferActivity)
+    const val TransferDetails = "activity/transfers/{operationId}"
+    val activityDetails = setOf(CameraActivity, CameraAllFiles, FolderActivity, FolderDetails, TransferActivity, TransferDetails)
     fun isActivity(route: String?) = route == Files || route in activityDetails
     // Не вкладка нижней панели: открывается колокольчиком верхней панели.
     const val Notifications = "notifications"

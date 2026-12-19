@@ -111,6 +111,10 @@ open class LocalDocuments @Inject constructor(
         resolver.persistedUriPermissions.any { it.isReadPermission && (it.uri == uri ||
             (DocumentsContract.isTreeUri(uri) && it.uri == treePermissionUri(uri))) }
 
+    open fun releaseTreeRead(uri: Uri) {
+        resolver.releasePersistableUriPermission(treePermissionUri(uri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
     open fun releaseRead(uri: Uri) {
         if (isMediaStoreUri(uri)) return
         // Разрешение дерева общее для подготовки, файлов и автоматического источника.
@@ -300,4 +304,13 @@ internal fun walkDocumentTree(
     }
 
     return walk(rootId, rootName, 0)
+}
+
+/** Дочерние document URI используют общее разрешение tree URI. */
+internal fun usesPermission(grant: Uri, consumer: Uri): Boolean {
+    if (grant == consumer) return true
+    if (!DocumentsContract.isTreeUri(grant) || grant.authority != consumer.authority) return false
+    if (DocumentsContract.isTreeUri(consumer) && treePermissionUri(grant) == treePermissionUri(consumer)) return true
+    // Для document URI вне tree-пути нельзя доказать независимость от разрешения этого провайдера.
+    return !DocumentsContract.isTreeUri(consumer)
 }

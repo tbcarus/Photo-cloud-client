@@ -71,22 +71,16 @@ fun foldersSummary(state: FolderBackupUiState): ActivitySummary {
     }, warning)
 }
 
+/** Для вызывающих кода с уже отфильтрованными по аккаунту файловыми заданиями. */
 fun transfersSummary(jobs: List<ManualUploadJob>, transfer: TransferState): ActivitySummary {
-    val running = jobs.count { it.status in setOf(ManualUploadJob.RUNNING, ManualUploadJob.VERIFYING) } +
-        if (transfer is TransferState.Running) 1 else 0
-    val waiting = jobs.count { it.status in setOf(ManualUploadJob.QUEUED, ManualUploadJob.UNCERTAIN,
-        ManualUploadJob.CANCEL_PENDING, ManualUploadJob.RETRY_PENDING) }
-    val failed = jobs.count { it.status == ManualUploadJob.FAILED }
-    val warning = when {
-        failed > 0 -> "Передачи: ошибок загрузки — $failed"
-        transfer is TransferState.AwaitingDestination -> "Передачи: выберите место сохранения"
-        transfer is TransferState.Finished && (transfer.issues.isNotEmpty() || (!transfer.cancelled && transfer.stopReason != null)) ->
-            "Передачи: есть незавершённые файлы — откройте результат"
-        else -> null
-    }
-    val text = buildList {
-        if (running + waiting > 0) add("Выполняется: $running, ожидают: $waiting")
-        if (warning != null) add(warning.removePrefix("Передачи: "))
-    }.joinToString(" · ").ifEmpty { "Нет текущих передач" }
-    return ActivitySummary(text, warning)
+    val owner = jobs.firstOrNull()?.let { ru.tbcarus.photo_cloud_client.backup.BackupAccount(it.serverUrl, it.accountId) }
+        ?: ru.tbcarus.photo_cloud_client.backup.BackupAccount("", "")
+    return transfersSummary(ru.tbcarus.photo_cloud_client.transfer.transferOperations(jobs, emptyList(), transfer, owner))
+}
+
+fun transfersSummary(operations: List<ru.tbcarus.photo_cloud_client.transfer.TransferOperation>): ActivitySummary {
+    val text = ru.tbcarus.photo_cloud_client.transfer.transferIndicator(operations)
+    val attention = operations.count { it.category == ru.tbcarus.photo_cloud_client.transfer.ManualUploadCategory.ATTENTION }
+    return ActivitySummary(text.ifEmpty { "Нет текущих передач" },
+        if (attention > 0) "Передачи требуют внимания: $attention" else null)
 }

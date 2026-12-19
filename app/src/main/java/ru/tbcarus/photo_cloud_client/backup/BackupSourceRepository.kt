@@ -73,7 +73,7 @@ class BackupSourceRepository @Inject constructor(
      * Имя не исправляется: недопустимое имя возвращается как ошибка до создания записи.
      */
     suspend fun connect(treeUri: Uri, localName: String, serverName: String): SourceActionResult =
-        transferControl.run { connectActive(treeUri, localName, serverName) }
+        transferControl.run { transferControl.permissions { connectActive(treeUri, localName, serverName) } }
 
     private suspend fun connectActive(treeUri: Uri, localName: String, serverName: String): SourceActionResult {
         val account = accounts.current() ?: return SourceActionResult.NotConnected(NO_ACCOUNT)

@@ -39,7 +39,8 @@ class ManualUploadQueue @Inject constructor(
     private val remote: TransferRemote,
     private val resumable: ResumableUpload,
     private val scheduler: ManualUploadScheduler,
-    private val folders: FolderUploadDao? = null
+    private val folders: FolderUploadDao? = null,
+    private val backupSources: ru.tbcarus.photo_cloud_client.backup.BackupSourceDao? = null
 ) {
     @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val mutex = Mutex()
@@ -57,6 +58,15 @@ class ManualUploadQueue @Inject constructor(
         jobs.filter { it.serverUrl == account?.serverUrl && it.accountId == account.accountId }
     }
 
+    fun observeTransfers(): Flow<List<TransferOperation>> = combine(
+        dao.observeAll(), folders?.observeAll() ?: kotlinx.coroutines.flow.flowOf(emptyList()), accounts.observe()
+    ) { jobs, _, account ->
+        if (account == null) emptyList() else {
+            val snapshot = folders?.presentation(account.serverUrl, account.accountId)
+            transferOperations(snapshot?.first ?: jobs, snapshot?.second.orEmpty(), TransferState.Idle, account)
+        }
+    }
+
     fun observeOperations(): Flow<List<ManualUploadOperation>> = combine(dao.observeAll(), accounts.observe()) { jobs, account ->
         manualUploadOperations(jobs, account)
     }
@@ -68,7 +78,7 @@ class ManualUploadQueue @Inject constructor(
     /** Индивидуальные назначения позволяют поставить дерево одной операцией без другой очереди. */
     suspend fun enqueue(files: List<ManualUploadInput>, expectedAccount: BackupAccount? = null,
                         operationId: UUID = UUID.randomUUID()) = withContext(Dispatchers.IO) {
-        transferControl.run { enqueueMutex.withLock { persist(files, expectedAccount, operationId) } }
+        transferControl.run { transferControl.permissions { enqueueMutex.withLock { persist(files, expectedAccount, operationId) } } }
     }
 
     private suspend fun persist(files: List<ManualUploadInput>, expectedAccount: BackupAccount?, operationId: UUID) {
@@ -109,41 +119,61 @@ class ManualUploadQueue @Inject constructor(
     }
 
     suspend fun cancel(id: String) {
+        if (!owned(id)) return
         if (dao.cancelUnstarted(id) > 0) return
         if (dao.requestCancel(id) > 0) scheduler.enqueue()
     }
 
+    private suspend fun owned(id: String): Boolean {
+        val account = accounts.current() ?: return false
+        val job = dao.get(id) ?: return false
+        return job.serverUrl == account.serverUrl && job.accountId == account.accountId
+    }
+
     suspend fun retry(id: String) {
+        if (!owned(id)) return
         if (dao.retry(id) > 0) scheduler.enqueue()
     }
 
-    suspend fun dismiss(id: String) = enqueueMutex.withLock {
+    suspend fun dismiss(id: String) = transferControl.permissions { enqueueMutex.withLock {
         val account = accounts.current() ?: return@withLock
         val job = dao.get(id) ?: return@withLock
         if (job.serverUrl != account.serverUrl || job.accountId != account.accountId) return@withLock
         if (job.status == ManualUploadJob.FAILED) {
-            if (dao.dismissFailed(id) > 0) releaseUnused(listOf(job))
-        } else {
-            releaseUnused(dao.dismissCompletedOperation(account.serverUrl, account.accountId, job.operationId))
-        }
-    }
+            if (dao.dismissFailed(id) > 0) releaseUnused(listOf(job.uri))
+        } else clearOperation(account, job.operationId)
+    } }
 
-    suspend fun dismissOperation(operationId: String) = enqueueMutex.withLock {
+    suspend fun dismissOperation(operationId: String) = transferControl.permissions { enqueueMutex.withLock {
         val account = accounts.current() ?: return@withLock
-        releaseUnused(dao.dismissCompletedOperation(account.serverUrl, account.accountId, operationId))
-    }
+        clearOperation(account, operationId)
+    } }
 
-    suspend fun dismissCompletedOperations() = enqueueMutex.withLock {
+    suspend fun dismissCompletedOperations() = transferControl.permissions { enqueueMutex.withLock {
         val account = accounts.current() ?: return@withLock
-        dao.operationIds(account.serverUrl, account.accountId).forEach { operationId ->
-            releaseUnused(dao.dismissCompletedOperation(account.serverUrl, account.accountId, operationId))
-        }
+        val ids = dao.operationIds(account.serverUrl, account.accountId) +
+            folders?.list(account.serverUrl, account.accountId).orEmpty().map { it.operationId }
+        ids.distinct().forEach { clearOperation(account, it) }
+    } }
+
+    private suspend fun clearOperation(account: BackupAccount, id: String) {
+        val uris = if (folders?.get(id) != null) folders.clearFinished(id, account.serverUrl, account.accountId)
+            else dao.dismissCompletedOperation(account.serverUrl, account.accountId, id).map { it.uri }
+        releaseUnused(uris)
     }
 
-    private suspend fun releaseUnused(jobs: List<ManualUploadJob>) {
-        jobs.distinctBy { it.uri }.forEach { job ->
-            if (dao.countUri(job.uri) == 0) {
-                try { documents.releaseRead(Uri.parse(job.uri)) } catch (_: Exception) { }
+    private suspend fun releaseUnused(uris: List<String>) {
+        if (uris.isEmpty()) return
+        val consumers = dao.allUris() + folders?.allUris().orEmpty() + backupSources?.allTreeUris().orEmpty()
+        uris.map { raw ->
+            val uri = Uri.parse(raw)
+            if (android.provider.DocumentsContract.isTreeUri(uri)) treePermissionUri(uri) else uri
+        }.distinct().forEach { uri ->
+            val tree = android.provider.DocumentsContract.isTreeUri(uri)
+            // Без реестров всех потребителей дерево безопаснее сохранить.
+            if (tree && (folders == null || backupSources == null)) return@forEach
+            if (consumers.none { usesPermission(uri, Uri.parse(it)) }) {
+                try { if (tree) documents.releaseTreeRead(uri) else documents.releaseRead(uri) } catch (_: Exception) { }
             }
         }
     }

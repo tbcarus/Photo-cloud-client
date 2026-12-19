@@ -89,7 +89,9 @@ class TransferManager internal constructor(
 
     private var session: LibrarySession? = null
     private var job: Job? = null
-    private var operationId = 0L
+    private var operationId = java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE / 2)
+    private var operationStartedAt: Long? = null
+    private var operationName: String? = null
     private var pendingDownload: PendingDownload? = null
 
     private class PendingDownload(val id: Long, val temp: File, val name: String)
@@ -104,7 +106,7 @@ class TransferManager internal constructor(
     fun download(file: FileItemDto): Boolean {
         val fileId = file.id ?: return false
         val name = file.originalFilename?.takeIf { it.isNotBlank() } ?: "file-$fileId"
-        return launchOperation(TransferKind.DOWNLOAD) { id, _ -> runDownload(id, fileId, name, file.size, file.checksum) }
+        return launchOperation(TransferKind.DOWNLOAD, name) { id, _ -> runDownload(id, fileId, name, file.size, file.checksum) }
     }
 
     /** Место сохранения выбрано; uri = null — пользователь отказался от сохранения. */
@@ -114,10 +116,10 @@ class TransferManager internal constructor(
             pendingDownload = null
             if (uri == null) {
                 pending.temp.delete()
-                _state.value = TransferState.Finished(id, TransferKind.DOWNLOAD, cancelled = true)
+                _state.value = TransferState.Finished(id, TransferKind.DOWNLOAD, cancelled = true, startedAt = operationStartedAt, originalName = operationName)
                 return
             }
-            _state.value = TransferState.Running(id, TransferKind.DOWNLOAD, 1, 1, pending.name, 0, pending.temp.length())
+            _state.value = TransferState.Running(id, TransferKind.DOWNLOAD, 1, 1, pending.name, 0, pending.temp.length(), saving = true, startedAt = operationStartedAt)
             job = scope.launch { publish(id, copyToDocument(id, pending, uri)) }.also { onCancelled(it, id, TransferKind.DOWNLOAD) }
         }
     }
@@ -141,7 +143,7 @@ class TransferManager internal constructor(
             when (val current = _state.value) {
                 is TransferState.AwaitingDestination -> {
                     discardPendingDownload()
-                    _state.value = TransferState.Finished(current.id, TransferKind.DOWNLOAD, cancelled = true)
+                    _state.value = TransferState.Finished(current.id, TransferKind.DOWNLOAD, cancelled = true, startedAt = operationStartedAt, originalName = operationName)
                 }
                 is TransferState.Running -> job?.cancel()
                 else -> Unit
@@ -172,12 +174,15 @@ class TransferManager internal constructor(
 
     private fun launchOperation(
         kind: TransferKind,
+        name: String? = null,
         block: suspend (Long, LibrarySession) -> TransferState.Finished?
     ): Boolean = synchronized(lock) {
         if (_state.value.isActive) return false
         val current = session?.takeIf { it.user != null && it.baseUrl.isNotBlank() } ?: return false
         val id = ++operationId
-        _state.value = TransferState.Running(id, kind, 0, 0, null, 0, null)
+        operationStartedAt = System.currentTimeMillis()
+        operationName = name
+        _state.value = TransferState.Running(id, kind, 0, 0, name, 0, null, startedAt = operationStartedAt)
         job = scope.launch {
             val finished = try {
                 transferControl.run { block(id, current) }
@@ -200,7 +205,7 @@ class TransferManager internal constructor(
             synchronized(lock) {
                 val current = _state.value
                 if (id == operationId && current is TransferState.Running && current.id == id) {
-                    _state.value = TransferState.Finished(id, kind, cancelled = true)
+                    _state.value = TransferState.Finished(id, kind, cancelled = true, startedAt = operationStartedAt, originalName = operationName)
                 }
             }
         }
@@ -209,13 +214,13 @@ class TransferManager internal constructor(
     private fun publish(id: Long, finished: TransferState.Finished?) {
         if (finished == null) return
         synchronized(lock) {
-            if (id == operationId) _state.value = finished
+            if (id == operationId) _state.value = finished.copy(startedAt = operationStartedAt, originalName = operationName)
         }
     }
 
     private fun update(id: Long, running: TransferState.Running) {
         synchronized(lock) {
-            if (id == operationId && _state.value is TransferState.Running) _state.value = running
+            if (id == operationId && _state.value is TransferState.Running) _state.value = running.copy(startedAt = operationStartedAt)
         }
     }
 
@@ -244,7 +249,7 @@ class TransferManager internal constructor(
                         synchronized(lock) {
                             if (id != operationId) return null
                             pendingDownload = PendingDownload(id, temp, name)
-                            _state.value = TransferState.AwaitingDestination(id, name)
+                            _state.value = TransferState.AwaitingDestination(id, name, operationStartedAt)
                         }
                         kept = true
                         return null
@@ -285,7 +290,7 @@ class TransferManager internal constructor(
                         output.write(buffer, 0, read)
                         copied += read
                         if (progress.ready()) {
-                            update(id, TransferState.Running(id, TransferKind.DOWNLOAD, 1, 1, pending.name, copied, total))
+                            update(id, TransferState.Running(id, TransferKind.DOWNLOAD, 1, 1, pending.name, copied, total, saving = true, startedAt = operationStartedAt))
                         }
                     }
                 }

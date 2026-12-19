@@ -58,7 +58,8 @@ fun TransferPanel(state: TransferState, onCancel: () -> Unit, onDismiss: () -> U
 @Composable
 private fun RunningContent(state: TransferState.Running, onCancel: () -> Unit) {
     val title = when {
-        state.kind == TransferKind.DOWNLOAD -> "Скачивание"
+        state.saving -> "Сохранение файла"
+        state.kind == TransferKind.DOWNLOAD -> "Скачивание и проверка файла"
         state.current == 0 -> "Подготовка загрузки…"
         else -> "Загрузка ${state.current} из ${state.total}"
     }

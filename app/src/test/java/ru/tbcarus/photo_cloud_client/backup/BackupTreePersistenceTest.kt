@@ -56,7 +56,7 @@ class BackupTreePersistenceTest {
 
         val db = AppDatabase.build(context, DB_NAME)
         try {
-            assertEquals(16, db.openHelper.readableDatabase.version)
+            assertEquals(17, db.openHelper.readableDatabase.version)
             assertEquals(2, db.mediaFileDao().getAll().first().size)
             val source = db.backupSourceDao().list("https://server.example/", "a@test.local").single()
             assertEquals(42L, source.serverRootFolderId)
@@ -113,7 +113,7 @@ class BackupTreePersistenceTest {
 
         val db = AppDatabase.build(context, DB_NAME)
         try {
-            assertEquals(16, db.openHelper.readableDatabase.version)
+            assertEquals(17, db.openHelper.readableDatabase.version)
             assertEquals(1, db.mediaFileDao().getAll().first().size)
             val source = db.backupSourceDao().list("https://server.example/", "a@test.local").single()
             assertEquals(3, source.scanGeneration)

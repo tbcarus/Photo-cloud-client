@@ -224,6 +224,44 @@ class LibraryViewModel @Inject constructor(
     private val _manualUploads = MutableStateFlow<List<ManualUploadJob>>(emptyList())
     val manualUploads: StateFlow<List<ManualUploadJob>> = _manualUploads.asStateFlow()
 
+    private val transferAccount = MutableStateFlow<BackupAccount?>(null)
+    private val uploadOperations = manualQueue?.observeTransfers() ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    val operations = combine(uploadOperations, transferState, transferAccount) { uploads, transfer, account ->
+        (uploads.filter { it.server == account?.serverUrl && it.account == account?.accountId } +
+            ru.tbcarus.photo_cloud_client.transfer.transferOperations(emptyList(), emptyList(), transfer, account))
+            .sortedBy { it.category.ordinal }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun clearTransferOperation(id: String) { viewModelScope.launch { manualQueue?.dismissOperation(id) } }
+    fun clearTransferHistory() { viewModelScope.launch {
+        manualQueue?.dismissCompletedOperations()
+        val finished = transferState.value as? TransferState.Finished
+        if (finished != null && finished.issues.isEmpty() && (finished.cancelled || finished.stopReason == null)) transfers.dismiss()
+    } }
+
+    suspend fun openTransferDestination(operation: ru.tbcarus.photo_cloud_client.transfer.TransferOperation): String? {
+        val session = context ?: return "Требуется вход"
+        if (session.baseUrl != operation.server || session.user != operation.account) return "Аккаунт или сервер изменились"
+        val ids = operation.cloudPath
+        if (ids.isEmpty()) return "Путь назначения недоступен"
+        val path = mutableListOf<FolderDto>()
+        val root = (repository.getRoot() as? LibraryResult.Success)?.value ?: return "Не удалось проверить папку. Проверьте доступ и связь с сервером."
+        if (root.id != ids.first()) return "Путь назначения изменился"
+        path += root
+        for (id in ids.drop(1)) {
+            if (context != session) return "Аккаунт или сервер изменились"
+            val children = (repository.getChildren(path.last().id) as? LibraryResult.Success)?.value
+                ?: return "Не удалось проверить папку. Проверьте доступ и связь с сервером."
+            path += children.find { it.id == id } ?: return "Папка перемещена, удалена или недоступна"
+        }
+        if (context != session) return "Аккаунт или сервер изменились"
+        ownLibrary = null
+        relocationSource = null
+        _uiState.update { it.copy(shared = null) }
+        loadFolder(path)
+        return null
+    }
+
     private var context: LibrarySession? = null
     private var loadJob: Job? = null
     private var loadMoreJob: Job? = null
@@ -298,6 +336,7 @@ class LibraryViewModel @Inject constructor(
         // Отказ Server при том же пользователе: после нового входа каталог снова можно запросить.
         if (newContext == context && _uiState.value.status != LibraryStatus.NoSession) return
         context = newContext
+        transferAccount.value = newContext.user?.let { BackupAccount(newContext.baseUrl, it) }
         // Просмотр относится к прежнему серверу и пользователю: закрывается вместе с отменой его загрузки.
         closeViewer()
         closeVideo()

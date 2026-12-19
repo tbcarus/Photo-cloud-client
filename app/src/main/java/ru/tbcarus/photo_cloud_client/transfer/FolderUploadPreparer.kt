@@ -33,7 +33,7 @@ class FolderUploadPreparer @Inject constructor(
     }
 
     suspend fun enqueue(destination: UploadDestination, uri: Uri, expectedAccount: BackupAccount? = null): String = withContext(Dispatchers.IO) {
-        control.run {
+        control.run { control.permissions {
             val account = checkNotNull(accounts.current()) { "Войдите в аккаунт для загрузки" }
             check(expectedAccount == null || account == expectedAccount) { "Аккаунт изменился. Повторите выбор папки." }
             val id = UUID.randomUUID().toString()
@@ -47,7 +47,7 @@ class FolderUploadPreparer @Inject constructor(
                 error = error ?: if (name == null) TransferManager.NO_NAME else null))
             scheduler.resume()
             id
-        }
+        } }
     }
 
     suspend fun cancel(id: String) {
@@ -99,7 +99,7 @@ class FolderUploadPreparer @Inject constructor(
                         if (it == FolderUploadPreparation.CANCELLED) running.cancel(PreparationCancelled())
                     }
                 }
-                try { prepare(row, account, budget) } finally { watcher.cancel() }
+                try { control.permissions { prepare(row, account, budget) } } finally { watcher.cancel() }
             }
         } catch (_: PreparationCancelled) {
             currentCoroutineContext().ensureActive()
@@ -136,7 +136,7 @@ class FolderUploadPreparer @Inject constructor(
             }
             val jobs = ArrayList<ManualUploadJob>()
             val visited = HashSet<String>()
-            suspend fun walk(id: String, name: String?, parent: FolderDto, parentPath: List<Long>, depth: Int) {
+            suspend fun walk(id: String, name: String?, parent: FolderDto, parentPath: List<Long>, depth: Int, relative: String) {
                 checkActive()
                 if (!visited.add(id)) throw Failure(REPEATED_FOLDER)
                 if (depth > MAX_TREE_DEPTH) throw Failure(TOO_DEEP)
@@ -164,10 +164,11 @@ class FolderUploadPreparer @Inject constructor(
                 val folder = checkNotNull(target)
                 allowed(folder)
                 val folderPath = parentPath + folder.id
+                if (depth == 0) dao.rootPath(row.operationId, folderPath)
                 for (child in children) {
                     checkActive()
                     if (child.isDirectory) {
-                        walk(child.id, child.name, folder, folderPath, depth + 1)
+                        walk(child.id, child.name, folder, folderPath, depth + 1, listOf(relative, child.name.orEmpty()).filter { it.isNotEmpty() }.joinToString("/"))
                     } else {
                         if (child.isVirtual) throw Failure("${child.name}: $VIRTUAL_DOCUMENT")
                         libraryNameProblem(child.name)?.let { throw Failure("${child.name}: $it") }
@@ -178,11 +179,11 @@ class FolderUploadPreparer @Inject constructor(
                         jobs += ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
                             fileUri.toString(), checkNotNull(child.name), child.size, child.mimeType, child.lastModified,
                             folder.id, false, operationId = row.operationId, destinationName = folder.name,
-                            destinationPath = folderPath)
+                            destinationPath = folderPath, relativePath = listOf(relative, child.name.orEmpty()).filter { it.isNotEmpty() }.joinToString("/"))
                     }
                 }
             }
-            walk(DocumentsContract.getTreeDocumentId(uri), row.sourceName, destination, path, 0)
+            walk(DocumentsContract.getTreeDocumentId(uri), row.sourceName, destination, path, 0, "")
             checkActive()
             queue.enqueuePrepared(row, jobs)
             return false

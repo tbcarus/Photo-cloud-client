@@ -155,7 +155,8 @@ fun LibraryScreen(
     onOpenLogin: () -> Unit,
     thumbnails: LibraryThumbnails = rememberLibraryThumbnails(),
     backupState: ru.tbcarus.photo_cloud_client.media.BackupState? = null,
-    onOpenActivity: (() -> Unit)? = null
+    onOpenActivity: (() -> Unit)? = null,
+    onOpenTransfers: () -> Unit = {}
 ) {
     MaterialTheme(colorScheme = FilesColorScheme) {
         var phone by rememberSaveable { mutableStateOf(false) }
@@ -164,7 +165,7 @@ fun LibraryScreen(
             LibrarySections(phone) { phone = it }
             saved.SaveableStateProvider(phone) {
                 if (phone) PhoneScreen() else
-                    LibraryContent(viewModel, onOpenNetwork, onOpenLogin, thumbnails, backupState, onOpenActivity)
+                    LibraryContent(viewModel, onOpenNetwork, onOpenLogin, thumbnails, backupState, onOpenActivity, onOpenTransfers)
             }
         }
     }
@@ -177,12 +178,11 @@ private fun LibraryContent(
     onOpenLogin: () -> Unit,
     thumbnails: LibraryThumbnails,
     backupState: ru.tbcarus.photo_cloud_client.media.BackupState?,
-    onOpenActivity: (() -> Unit)?
+    onOpenActivity: (() -> Unit)?,
+    onOpenTransfers: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     val transfer by viewModel.transferState.collectAsState()
-    val manualUploads by viewModel.manualUploads.collectAsState()
-    val folderPreparations by viewModel.folderPreparations.collectAsState()
     val viewMode by viewModel.viewMode.collectAsState()
     // Выбор назначения и список «Доступно мне» (владелец и срок — во второй строке) всегда показываются списком.
     val showGrid = viewMode != LibraryViewMode.LIST && !state.picking && !state.atSharedList && !state.inGranted
@@ -234,20 +234,6 @@ private fun LibraryContent(
         destinationServer = owner.serverUrl
         destinationAccount = owner.accountId
         if (folder) pickFolder.launch(null) else pickFiles.launch(arrayOf("*/*"))
-    }
-
-    // octet-stream: с MIME, не совпадающим с расширением, провайдер дописал бы к имени своё расширение.
-    var savingId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val createDocument = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        savingId?.let { viewModel.saveDownload(it, uri) }
-    }
-    LaunchedEffect(transfer) {
-        val awaiting = transfer as? TransferState.AwaitingDestination ?: return@LaunchedEffect
-        if (savingId == awaiting.id) return@LaunchedEffect
-        savingId = awaiting.id
-        createDocument.launch(awaiting.fileName)
     }
 
     // Статус, а не вход на экран: адрес может восстановиться уже при открытом экране.
@@ -384,10 +370,11 @@ private fun LibraryContent(
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
-        TransferPanel(transfer, onCancel = viewModel::cancelTransfer, onDismiss = viewModel::dismissTransfer)
-        FolderPreparationPanel(folderPreparations, viewModel::cancelFolderPreparation, viewModel::retryFolderPreparation)
-        ManualUploadPanel(manualUploads, onCancel = viewModel::cancelManualUpload,
-            onRetry = viewModel::retryManualUpload, onDismiss = viewModel::dismissManualUpload)
+        val operations by viewModel.operations.collectAsState()
+        val indicator = ru.tbcarus.photo_cloud_client.transfer.transferIndicator(operations)
+        if (indicator.isNotEmpty()) TextButton(onClick = onOpenTransfers, modifier = Modifier.fillMaxWidth()) {
+            Text(indicator)
+        }
         HorizontalDivider()
 
         Box(

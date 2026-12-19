@@ -27,11 +27,13 @@ sealed interface TransferState {
         val total: Int,
         val currentName: String?,
         val bytesDone: Long,
-        val bytesTotal: Long?
+        val bytesTotal: Long?,
+        val saving: Boolean = false,
+        val startedAt: Long? = null
     ) : TransferState
 
     /** Файл скачан и проверен, ждёт места сохранения. */
-    data class AwaitingDestination(val id: Long, val fileName: String) : TransferState
+    data class AwaitingDestination(val id: Long, val fileName: String, val startedAt: Long? = null) : TransferState
 
     /**
      * Операция завершена. [stopReason] — почему остальные файлы не обработаны; [cancelled] — отменена пользователем.
@@ -47,7 +49,9 @@ sealed interface TransferState {
         val stopReason: String? = null,
         val savedName: String? = null,
         val destinationFolderId: Long? = null,
-        val session: LibrarySession? = null
+        val session: LibrarySession? = null,
+        val startedAt: Long? = null,
+        val originalName: String? = null
     ) : TransferState
 
     val isActive: Boolean get() = this is Running || this is AwaitingDestination

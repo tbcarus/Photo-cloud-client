@@ -12,6 +12,12 @@ import javax.inject.Singleton
 /** Остановка относится к прогону, а не к файлу: Room остаётся источником восстановления. */
 @Singleton
 class TransferControl @Inject constructor() {
+    private val permissionMutex = kotlinx.coroutines.sync.Mutex()
+    suspend fun <T> permissions(block: suspend () -> T): T {
+        permissionMutex.lock()
+        try { return block() } finally { permissionMutex.unlock() }
+    }
+
     private val lock = Any()
     private var generation = 0L
     private var paused = false

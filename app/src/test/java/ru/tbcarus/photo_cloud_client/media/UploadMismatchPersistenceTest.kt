@@ -42,7 +42,7 @@ class UploadMismatchPersistenceTest {
 
         val db = AppDatabase.build(context, DB_NAME)
         try {
-            assertEquals(16, db.openHelper.readableDatabase.version)
+            assertEquals(17, db.openHelper.readableDatabase.version)
             val rows = db.mediaFileDao().getAll().first().associateBy { it.mediaStoreId }
             assertEquals(MediaFileStatus.SYNCED, rows.getValue(1).status)
             assertEquals(100L, rows.getValue(1).serverFileId)

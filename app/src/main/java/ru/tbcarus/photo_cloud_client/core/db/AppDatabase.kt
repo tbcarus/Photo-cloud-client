@@ -38,7 +38,7 @@ import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
         MediaFile::class, BackupSource::class, BackupFolder::class, BackupFile::class,
         CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class, ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparation::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = true
 )
 @TypeConverters(AppDatabase.Converters::class)

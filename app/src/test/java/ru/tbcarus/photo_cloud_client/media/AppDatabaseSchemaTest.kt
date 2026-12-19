@@ -32,7 +32,7 @@ class AppDatabaseSchemaTest {
         createExportedSchema()
         val db = AppDatabase.build(context, name)
         try {
-            assertEquals(16, db.openHelper.writableDatabase.version)
+            assertEquals(17, db.openHelper.writableDatabase.version)
         } finally {
             db.close()
         }
@@ -57,7 +57,7 @@ class AppDatabaseSchemaTest {
     }
 
     private fun createExportedSchema() {
-        val schema = JSONObject(File("schemas/ru.tbcarus.photo_cloud_client.core.db.AppDatabase/16.json").readText())
+        val schema = JSONObject(File("schemas/ru.tbcarus.photo_cloud_client.core.db.AppDatabase/17.json").readText())
             .getJSONObject("database")
         val path = context.getDatabasePath(name).apply { parentFile?.mkdirs() }
         SQLiteDatabase.openOrCreateDatabase(path, null).use { sql ->

@@ -65,7 +65,11 @@ fun NavigationGraph(
                 onOpenNetwork = { navController.navigate(Routes.Network) },
                 onOpenLogin = { navController.navigate(Routes.Login) },
                 backupState = activityState.backupState,
-                onOpenActivity = { navController.navigateToTab(Routes.Files) }
+                onOpenActivity = { navController.navigateToTab(Routes.Files) },
+                onOpenTransfers = {
+                    navController.navigateToTab(Routes.Files)
+                    navController.navigate(Routes.TransferActivity)
+                }
             )
         }
         composable(Routes.Files) {
@@ -99,17 +103,16 @@ fun NavigationGraph(
             }
         }
         composable(Routes.TransferActivity) {
-            val jobs by libraryViewModel.manualUploads.collectAsState()
-            val transfer by libraryViewModel.transferState.collectAsState()
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                if (jobs.isEmpty() && transfer == TransferState.Idle) Text("Нет текущих передач")
-                TransferPanel(transfer, libraryViewModel::cancelTransfer, libraryViewModel::dismissTransfer)
-                if (transfer is TransferState.AwaitingDestination) {
-                    TextButton(onClick = { navController.navigateToTab(Routes.Library) }) { Text("Выбрать место сохранения") }
-                }
-                ManualUploadPanel(jobs, libraryViewModel::cancelManualUpload,
-                    libraryViewModel::retryManualUpload, libraryViewModel::dismissManualUpload)
-            }
+            val operations by libraryViewModel.operations.collectAsState()
+            ru.tbcarus.photo_cloud_client.ui.screens.activity.TransfersScreen(operations,
+                onOpen = { navController.navigate("activity/transfers/${android.net.Uri.encode(it)}") },
+                onClear = libraryViewModel::clearTransferHistory)
+        }
+        composable(Routes.TransferDetails) { entry ->
+            ru.tbcarus.photo_cloud_client.ui.screens.activity.TransferDetailsScreen(
+                entry.arguments?.getString("operationId").orEmpty(), libraryViewModel,
+                onCloud = { navController.navigateToTab(Routes.Library) },
+                onRemoved = { navController.popBackStack() })
         }
         composable(Routes.Notifications) {
             NotificationsScreen(

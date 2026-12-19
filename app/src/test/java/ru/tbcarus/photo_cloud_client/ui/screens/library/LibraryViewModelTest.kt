@@ -142,6 +142,44 @@ class LibraryViewModelTest {
         return viewModel
     }
 
+    private fun transferTarget(path: List<Long> = listOf(1, 3)) =
+        ru.tbcarus.photo_cloud_client.transfer.transferOperations(listOf(
+            ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob("transfer", SERVER_A, "alice", "content://file", "x", 1,
+                null, null, path.last(), false, operationId = "transfer", destinationPath = path,
+                status = ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob.COMPLETED)), emptyList(), TransferState.Idle,
+            BackupAccount(SERVER_A, "alice")).single()
+
+    @Test fun transferDestinationUsesIdsAndCurrentNames() = kotlinx.coroutines.runBlocking {
+        repository.setChildren(root, alpha.copy(name = "Новое имя"))
+        opened()
+        assertNull(viewModel.openTransferDestination(transferTarget()))
+        assertEquals(listOf(1L, 3L), state.path.map { it.id })
+        assertEquals("Новое имя", state.currentFolder?.name)
+    }
+
+    @Test fun movedDeletedOrInaccessibleTransferDestinationNeverFallsBack() = kotlinx.coroutines.runBlocking {
+        repository.setChildren(root, beta.copy(name = alpha.name))
+        opened()
+        val previous = state.path
+        assertNotNull(viewModel.openTransferDestination(transferTarget()))
+        assertEquals(previous, state.path)
+        repository.fail("children:1", LibraryResult.NotFound)
+        assertNotNull(viewModel.openTransferDestination(transferTarget()))
+        assertEquals(previous, state.path)
+        repository.fail("children:1", LibraryResult.NetworkError("offline"))
+        assertNotNull(viewModel.openTransferDestination(transferTarget()))
+        assertEquals(previous, state.path)
+    }
+
+    @Test fun transferDestinationRejectsOtherAccountWithoutRequests() = kotlinx.coroutines.runBlocking {
+        opened()
+        repository.calls.clear()
+        val target = transferTarget()
+        val other = target.copy(upload = target.upload!!.copy(jobs = target.jobs.map { it.copy(accountId = "bob") }))
+        assertNotNull(viewModel.openTransferDestination(other))
+        assertTrue(repository.calls.isEmpty())
+    }
+
     @Test
     fun folderSelectionCapturesDestinationPathAndAccount() {
         repository.setChildren(root, alpha)
