@@ -61,7 +61,7 @@ fun folderKind(folder: FolderDto): FolderKind = when {
 
 /** Пояснение к системным папкам и активному источнику; у обычных папок его нет. */
 fun folderSubtitle(folder: FolderDto): String? = when {
-    folder.isCamera -> "Резервные копии фото"
+    folder.isCamera -> "Резервные копии фото и видео"
     folder.isAutoUploads -> "Автоматическая загрузка папок"
     folder.isActiveBackupSource -> "Источник автоматической загрузки"
     else -> null

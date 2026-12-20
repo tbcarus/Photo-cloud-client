@@ -176,7 +176,7 @@ internal fun SourceControls(source: BackupSource, busy: Boolean, onRetry: (Strin
     when (source.registrationState) {
         RegistrationState.ACTIVE -> {
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = { confirmDisable = true }, enabled = !busy) { Text("Отключить резервирование") }
+            OutlinedButton(onClick = { confirmDisable = true }, enabled = !busy) { Text(androidx.compose.ui.res.stringResource(ru.tbcarus.photo_cloud_client.R.string.disable_backup), color = MaterialTheme.colorScheme.error) }
         }
         RegistrationState.REMOTE_DISABLED -> Unit
         RegistrationState.PENDING_REGISTRATION -> {

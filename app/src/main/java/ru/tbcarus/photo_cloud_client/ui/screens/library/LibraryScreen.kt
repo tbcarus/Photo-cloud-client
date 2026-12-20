@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.res.stringResource
+import ru.tbcarus.photo_cloud_client.R
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -486,7 +488,7 @@ private fun SourceRootPanel(state: LibraryUiState, onDisable: () -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f)
         )
-        OutlinedButton(onClick = { confirm = true }, enabled = !state.disabling) { Text("Отключить резервирование") }
+        OutlinedButton(onClick = { confirm = true }, enabled = !state.disabling) { Text(stringResource(R.string.disable_backup), color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -994,6 +996,8 @@ internal fun GalleryTile(
     )
 }
 
+private val TileFooterMinHeight = 104.dp
+
 /**
  * Плитка объекта: область превью (миниатюра вписывается без искажения) и имя до двух строк.
  * [selected] — отметка в режиме выделения, null — объект не выделяется; выделенная плитка обведена и подсвечена.
@@ -1010,6 +1014,7 @@ internal fun LibraryTile(
     onClick: (() -> Unit)?,
     onLongClick: (() -> Unit)?,
     subtitle: String? = null,
+    subtitleDescription: String? = null,
     preview: @Composable () -> Unit
 ) {
     if (gallery) {
@@ -1057,18 +1062,24 @@ internal fun LibraryTile(
                 )
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                minLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+        val phoneFolder = subtitleDescription != null
+        Column(Modifier.heightIn(min = if (phoneFolder) TileFooterMinHeight * androidx.compose.ui.platform.LocalDensity.current.fontScale else 0.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = if (phoneFolder) 4.dp else 8.dp)) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    minLines = if (phoneFolder) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            subtitle?.let { fullSubtitle -> Text(fullSubtitle,
+                Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                    .semantics { contentDescription = subtitleDescription ?: fullSubtitle },
+                maxLines = 2, minLines = if (phoneFolder) 1 else 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        subtitle?.let { Text(it, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

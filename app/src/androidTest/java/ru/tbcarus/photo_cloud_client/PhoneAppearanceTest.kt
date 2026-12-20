@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,6 +64,21 @@ class PhoneAppearanceTest {
         bitmap.recycle()
         resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
         return uri
+    }
+
+    private fun seedPickerDownload(name: String) {
+        val resolver = context.contentResolver
+        resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "_display_name = ?", arrayOf(name))
+        val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }))
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        resolver.openOutputStream(uri)!!.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        bitmap.recycle()
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
     }
 
     /** Две фазы запускаются отдельно; между ними сеть включается и эмулятор перезагружается. */
@@ -117,11 +133,18 @@ class PhoneAppearanceTest {
     }
 
     @Test fun localFoldersSelectionDestinationAndQueue() {
+        require(InstrumentationRegistry.getArguments().getString("isolatedUi071") == "true")
         val port = requireNotNull(InstrumentationRegistry.getArguments().getString("fixturePort"))
         require(port.toInt() in 1024..65535 && port != "8080")
+        context.contentResolver.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            "relative_path = ?", arrayOf("DCIM/UI04/"))
+        context.contentResolver.delete(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            "relative_path = ?", arrayOf("DCIM/UI04/"))
         seedPhoto("Pictures/UI04/", "Blue.jpg", Color.rgb(45, 114, 180))
         seedPhoto("Pictures/UI04/", "Green.jpg", Color.rgb(40, 145, 95))
         seedPhoto("Pictures/UI04/", "Light.jpg", Color.WHITE)
+        seedPhoto("Pictures/ZZZ1/", "Extra1.jpg", Color.LTGRAY)
+        seedPhoto("Pictures/ZZZ2/", "Extra2.jpg", Color.DKGRAY)
         val orange = seedPhoto("DCIM/UI04/", "Orange.jpg", Color.rgb(215, 125, 45))
         context.contentResolver.loadThumbnail(orange, android.util.Size(256, 256), null).recycle()
         for (permission in listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)) {
@@ -135,6 +158,7 @@ class PhoneAppearanceTest {
         runBlocking { ServerPreferences(context).savePhoneFolderViewMode(ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode.TILES_3) }
         val broken = seedPhoto("Pictures/NoCover/", "Unavailable.jpg", Color.GRAY)
         context.contentResolver.openOutputStream(broken, "wt")!!.use { it.write(byteArrayOf(1, 2, 3)) }
+        seedPickerDownload("Picker-UI071.jpg")
         val started = System.currentTimeMillis()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitFor(hasText("Email") or hasTestTag("library-grid"))
@@ -149,13 +173,17 @@ class PhoneAppearanceTest {
             waitFor(hasText("Pictures/UI04", substring = true))
             compose.onNodeWithTag("phone-folders-3").assertExists()
             waitFor(hasContentDescription("Папка без обложки") and hasAnyAncestor(hasTestTag("tile-NoCover")))
-            waitFor(hasContentDescription("Orange.jpg"))
+            compose.ui07Screenshot("phone-duplicate-folders")
+            compose.onNodeWithTag("phone-folders-3").performScrollToIndex(0)
+            waitFor(hasText("DCIM/UI04", substring = true))
             compose.onNodeWithText("DCIM/UI04", substring = true).assertExists()
             compose.onAllNodes(hasText("external_primary", substring = true)).assertCountEquals(0)
             screenshot("01-folders")
             compose.onNodeWithContentDescription("Представление медиапапок").performClick()
-            compose.onNodeWithText("Плитки 2").performClick()
+            compose.onNodeWithText("Плитки в 2 столбца").performClick()
             waitFor(hasTestTag("phone-folders-2"))
+            compose.onNodeWithTag("phone-folders-2").performScrollToIndex(4)
+            compose.ui07Screenshot("phone-duplicate-folders")
             compose.onNodeWithContentDescription("Представление медиапапок").performClick()
             compose.onNodeWithText("Список").performClick()
             waitFor(hasTestTag("phone-folders-list"))
@@ -168,8 +196,8 @@ class PhoneAppearanceTest {
             }
             var document: android.view.accessibility.AccessibilityNodeInfo? = null
             compose.waitUntil(30_000) {
-                document = instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Blue.jpg")
-                    ?.firstOrNull { it.text?.toString() == "Blue.jpg" }
+                document = instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Picker-UI071.jpg")
+                    ?.firstOrNull { it.text?.toString() == "Picker-UI071.jpg" }
                 document != null
             }
             var target = requireNotNull(document)
@@ -178,8 +206,14 @@ class PhoneAppearanceTest {
             compose.waitUntil(30_000) {
                 compose.onAllNodes(hasText("Загрузить сюда") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Отмена").performClick()
-            compose.waitUntil(30_000) { compose.onAllNodes(hasText("Загрузить сюда")).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("Загрузить сюда").performClick()
+            waitFor(hasText("Добавлено в очередь: 1 файл"))
+            runBlocking {
+                withTimeout(20_000) {
+                    ru.tbcarus.photo_cloud_client.core.db.AppDatabase.getInstance(context).manualUploadDao().observeAll()
+                        .first { jobs -> jobs.any { it.createdAt >= started && it.name == "Picker-UI071.jpg" } }
+                }
+            }
             waitFor(hasTestTag("phone-folders-list"))
             compose.onNodeWithText("Pictures/UI04", substring = true).performClick()
             waitFor(hasTestTag("tile-Blue.jpg"))
@@ -226,10 +260,54 @@ class PhoneAppearanceTest {
             runBlocking {
                 val jobs = withTimeout(60_000) {
                     ru.tbcarus.photo_cloud_client.core.db.AppDatabase.getInstance(context).manualUploadDao().observeAll().first { jobs ->
-                        jobs.filter { it.createdAt >= started }.let { selected -> selected.size == 3 && selected.all { it.status == "COMPLETED" || it.status == "FAILED" } }
+                        jobs.filter { it.createdAt >= started }.let { selected -> selected.size == 4 && selected.all { it.status == "COMPLETED" || it.status == "FAILED" } }
                     }
                 }.filter { it.createdAt >= started }
-                assertEquals(jobs.toString(), listOf("COMPLETED", "COMPLETED", "COMPLETED"), jobs.map { it.status })
+                assertEquals(jobs.toString(), listOf("COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED"), jobs.map { it.status })
+            }
+        }
+    }
+
+    @Test fun systemPickerReturnsSelectedFileToQueue() {
+        val port = requireNotNull(InstrumentationRegistry.getArguments().getString("fixturePort"))
+        require(port.toInt() in 1024..65535 && port != "8080")
+        seedPickerDownload("Picker-UI071.jpg")
+        listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO).forEach {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
+        }
+        runBlocking { ServerPreferences(context).saveConnection("10.0.2.2", port) }
+        val started = System.currentTimeMillis()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("Email") or hasTestTag("library-grid"))
+            if (compose.onAllNodes(hasText("Email")).fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithText("Email").performTextInput("ui03a@example.test")
+                compose.onNodeWithText("Password").performTextInput("test-password")
+                compose.onNodeWithText("Login").performClick()
+            }
+            waitFor(hasTestTag("library-grid"))
+            compose.onNodeWithText("На телефоне").performClick()
+            waitFor(hasContentDescription("Выбрать файлы через системный диалог"))
+            compose.onNodeWithContentDescription("Выбрать файлы через системный диалог").performClick()
+            compose.waitUntil(30_000) {
+                instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true
+            }
+            var document: android.view.accessibility.AccessibilityNodeInfo? = null
+            compose.waitUntil(30_000) {
+                document = instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Picker-UI071.jpg")
+                    ?.firstOrNull { it.text?.toString() == "Picker-UI071.jpg" }
+                document != null
+            }
+            var target = requireNotNull(document)
+            while (!target.isClickable) target = requireNotNull(target.parent)
+            assertTrue(target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            waitFor(hasText("Загрузить сюда") and isEnabled())
+            compose.onNodeWithText("Загрузить сюда").performClick()
+            waitFor(hasText("Добавлено в очередь: 1 файл"))
+            runBlocking {
+                withTimeout(20_000) {
+                    ru.tbcarus.photo_cloud_client.core.db.AppDatabase.getInstance(context).manualUploadDao().observeAll()
+                        .first { jobs -> jobs.any { it.createdAt >= started && it.name == "Picker-UI071.jpg" } }
+                }
             }
         }
     }

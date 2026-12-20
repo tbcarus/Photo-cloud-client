@@ -33,7 +33,7 @@ fun ManualUploadPanel(jobs: List<ManualUploadJob>, onCancel: (String) -> Unit,
                         val status = when (job.status) {
                             ManualUploadJob.QUEUED -> "Ожидает загрузки"
                             ManualUploadJob.VERIFYING -> "Проверка файла"
-                            ManualUploadJob.RUNNING -> "Обработка / ожидание продолжения"
+                            ManualUploadJob.RUNNING -> "В обработке"
                             ManualUploadJob.COMPLETED -> "Сохранено в облаке"
                             ManualUploadJob.FAILED -> "Ошибка: ${job.error ?: "неизвестная"}"
                             ManualUploadJob.UNCERTAIN -> "Уточняется результат Server"

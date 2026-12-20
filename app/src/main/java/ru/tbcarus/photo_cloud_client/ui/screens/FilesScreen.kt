@@ -39,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import ru.tbcarus.photo_cloud_client.R
 import ru.tbcarus.photo_cloud_client.media.BackupIssueKind
 import ru.tbcarus.photo_cloud_client.media.BackupPhase
 import ru.tbcarus.photo_cloud_client.media.FailureReason
@@ -47,6 +49,8 @@ import ru.tbcarus.photo_cloud_client.media.MediaFileStatus
 import ru.tbcarus.photo_cloud_client.media.hasMediaLocationPermission
 import ru.tbcarus.photo_cloud_client.media.hasAnyMediaReadPermission
 import ru.tbcarus.photo_cloud_client.ui.components.OnResumeEffect
+import ru.tbcarus.photo_cloud_client.ui.components.FileStatistic
+import ru.tbcarus.photo_cloud_client.ui.components.FileStatistics
 import ru.tbcarus.photo_cloud_client.ui.screens.files.CameraCheckActions
 import ru.tbcarus.photo_cloud_client.ui.screens.files.CameraCheckCard
 import ru.tbcarus.photo_cloud_client.ui.screens.files.FilesViewModel
@@ -110,30 +114,32 @@ fun CameraContent(
             item(key = "user-pause") { ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(state.backupState?.userPaused == true) }
             item(key = "state") { BackupStateCard(state) }
             item(key = "statistics") {
-                Card(Modifier.fillMaxWidth()) {
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Статистика", style = MaterialTheme.typography.titleSmall)
                         if (!state.filesLoaded) Text("Получение статистики…") else {
-                            Text("Обнаружено: ${statistics.detected} · Сохранено: ${statistics.saved}")
-                            Text("Ожидают: ${statistics.waiting} · В обработке: ${statistics.processing}")
-                            Text("Ошибки: ${statistics.errors}", color = if (statistics.errors > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                            FileStatistics(listOf(
+                                FileStatistic(stringResource(R.string.stats_detected), statistics.detected), FileStatistic(stringResource(R.string.stats_saved), statistics.saved),
+                                FileStatistic(stringResource(R.string.stats_waiting), statistics.waiting), FileStatistic(stringResource(R.string.stats_processing), statistics.processing),
+                                FileStatistic(stringResource(R.string.stats_errors), statistics.errors, error = true)
+                            ))
                         }
-                        Text("Состояния локального индекса, включая незавершённую обработку. Наличие копий в облаке проверяется отдельно.", style = MaterialTheme.typography.bodySmall)
-                        state.backupState?.lastUploadAt?.let {
-                            Text("Последняя успешная отправка файла: ${formatBackupTime(it, System.currentTimeMillis())}", style = MaterialTheme.typography.bodySmall)
-                        }
+                        Text("Наличие копий в облаке проверяется отдельно", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
             item(key = "check") {
-                if (state.cameraCheckLoaded) CameraCheckCard(state.cameraCheck, state.checkBusy, state.checkMessage, checkActions)
+                if (state.cameraCheckLoaded) CameraCheckCard(state.cameraCheck, state.checkBusy, state.checkMessage, checkActions,
+                    retryFailed = statistics.errors > 0 && (state.cameraCheck == null || state.cameraCheck.check.state == CameraCheckState.FINISHED),
+                    retryingFailed = state.retryingFailed, onRetryFailed = onRetry)
                 else Text("Получение состояния проверки…")
             }
         } else {
             item { Text("Локальные записи камеры и состояния резервного копирования", style = MaterialTheme.typography.bodyMedium) }
         }
         if (statistics.errors > 0 || state.retryMessage != null) {
-            item { RetryFailedRow(statistics.errors, state.retryingFailed, state.retryMessage, onRetry, onOpenSettings) }
+            item { RetryFailedRow(if (!allFiles && state.cameraCheckLoaded && (state.cameraCheck == null || state.cameraCheck.check.state == CameraCheckState.FINISHED)) 0 else statistics.errors,
+                state.retryingFailed, state.retryMessage, onRetry, onOpenSettings) }
         }
         if (!allFiles) {
             item {
@@ -223,7 +229,7 @@ private fun RetryFailedRow(
     Column(modifier = Modifier.fillMaxWidth()) {
         if (failed > 0) {
             Button(onClick = onRetry, enabled = !retrying) {
-                Text("Повторить ошибки")
+                Text(stringResource(R.string.retry_upload))
             }
         }
         message?.let {
@@ -261,6 +267,7 @@ private fun MediaLocationHintCard() {
 
 @Composable
 private fun MediaFileListItem(file: MediaFile) {
+    var details by rememberSaveable(file.uri) { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -276,15 +283,19 @@ private fun MediaFileListItem(file: MediaFile) {
             style = MaterialTheme.typography.bodySmall,
             color = if (file.status == MediaFileStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
         )
+        TextButton(onClick = { details = !details }) { Text(if (details) "Скрыть подробности" else "Подробности") }
+        if (details) {
+            Text("Путь: ${file.relativePath ?: "неизвестен"}", style = MaterialTheme.typography.bodySmall)
+            Text("Тип: ${file.mimeType}; контрольная сумма: ${if (file.checksum != null) "вычислена" else "не вычислена"}",
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
 private fun buildSecondaryLine(file: MediaFile): String {
-    val path     = file.relativePath ?: file.mimeType
     val size     = formatSize(file.size)
     val status   = formatStatus(file.status)
-    val checksum = if (file.checksum != null) "✓ checksum" else "— checksum"
-    val base = "$status · $size\n$path · $checksum"
+    val base = "$status · $size"
     // Для FAILED показываем краткую причину (Stage 5K).
     val reason = file.failureReason?.takeIf { file.status == MediaFileStatus.FAILED }?.let { "\n${formatFailureReason(it)}" } ?: ""
     return base + reason

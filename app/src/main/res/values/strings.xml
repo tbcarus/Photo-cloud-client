@@ -1,4 +1,16 @@
 <resources>
     <string name="app_name">Photo-cloud-client</string>
     <string name="backup_paused">Резервное копирование приостановлено</string>
+    <string name="stats_detected">Обнаружено</string>
+    <string name="stats_saved">Сохранено</string>
+    <string name="stats_waiting">Ожидают</string>
+    <string name="stats_processing">В обработке</string>
+    <string name="stats_errors">Ошибки</string>
+    <string name="stats_skipped">Пропущено</string>
+    <string name="retry_upload">Повторить загрузку</string>
+    <string name="connected_folders">Подключённые папки</string>
+    <string name="disable_backup">Отключить резервное копирование</string>
+    <string name="transfers_attention_one">Требует внимания %d передача</string>
+    <string name="transfers_attention_few">Требуют внимания %d передачи</string>
+    <string name="transfers_attention_many">Требуют внимания %d передач</string>
 </resources>

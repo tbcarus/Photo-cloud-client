@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,8 +52,20 @@ class CameraAppearanceTest {
                 Scaffold(topBar = { TopAppBar(title = { Text(if (all) "Все файлы" else "Камера") },
                     navigationIcon = { IconButton(onClick = { all = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) },
                     bottomBar = { NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        bottomNavItems.forEach { item -> NavigationBarItem(selected = item.route == Routes.Files,
-                            onClick = {}, icon = { Icon(item.icon, null) }, label = { Text(item.label) }) }
+                        bottomNavItems.forEach { item ->
+                            val selected = item.route == Routes.Files
+                            NavigationBarItem(selected = selected, onClick = {},
+                                icon = { Icon(item.icon, null) },
+                                label = { Text(item.label, fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                    fontSize = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 10.sp else 12.sp,
+                                    maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = androidx.compose.ui.graphics.Color.White,
+                                    selectedTextColor = ru.tbcarus.photo_cloud_client.ui.theme.CloudBlueDark,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = ru.tbcarus.photo_cloud_client.ui.theme.CloudGraphite,
+                                    unselectedTextColor = ru.tbcarus.photo_cloud_client.ui.theme.CloudGraphite))
+                        }
                     } }) { padding -> Box(Modifier.padding(padding)) {
                         key(all) { CameraContent(state, onAllFiles = { all = true }, onRetry = { retries++ },
                             checkActions = CameraCheckActions(onStart = { starts++ }, onConfirm = { confirms++ },
@@ -64,7 +77,7 @@ class CameraAppearanceTest {
         compose.onNodeWithText("Все обнаруженные фото и видео сохранены").assertIsDisplayed()
         compose.onNodeWithText("IMG_20261214_120001.jpg").assertDoesNotExist()
         screenshot("01-normal")
-        compose.onNodeWithText("Проверить копии").performClick()
+        compose.onNodeWithText("Проверить копии").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, starts) }
         compose.runOnIdle {
             state = normal.copy(files = listOf(file(1, MediaFileStatus.SYNCED), file(2, MediaFileStatus.FAILED),
@@ -72,13 +85,19 @@ class CameraAppearanceTest {
                 backupState = normal.backupState!!.copy(phase = BackupPhase.RUNNING, isRunning = true,
                     counters = MediaFileCounters(total = 4, synced = 1, failed = 1, preparing = 1, toUpload = 1)))
         }
-        compose.onNodeWithText("Обнаружено: 4 · Сохранено: 1").assertIsDisplayed()
-        compose.onNodeWithText("Ожидают: 1 · В обработке: 1").assertIsDisplayed()
-        compose.onNodeWithText("Повторить ошибки").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(1, retries) }
+        compose.onNodeWithText("Обнаружено: 4").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Сохранено: 1").assertExists()
+        compose.onNodeWithText("Ожидают: 1").assertExists()
+        compose.onNodeWithText("В обработке: 1").assertExists()
+        compose.onNodeWithTag("camera-list").performScrollToIndex(2)
+        compose.ui07Screenshot("camera-statistics")
         compose.onNodeWithTag("camera-list").performScrollToIndex(3)
+        compose.onNodeWithText("Повторить загрузку").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+        compose.onNodeWithTag("camera-list").performScrollToIndex(6)
         compose.onNodeWithText("IMG_20261214_120002.jpg").assertIsDisplayed()
         screenshot("02-current-problems")
+        compose.onNodeWithTag("camera-list").performScrollToIndex(5)
         compose.onNodeWithText("Все файлы").performClick()
         compose.onNodeWithText("IMG_20261214_120001.jpg").assertIsDisplayed()
         screenshot("03-all-files")
@@ -90,17 +109,18 @@ class CameraAppearanceTest {
                 serverUrl = "http://fixture.invalid/", accountId = "test", startedAt = 1),
                 CameraCheckCounts(total = 12, prepared = 4)))
         }
-        compose.onNodeWithTag("camera-list").performScrollToIndex(0)
+        compose.onNodeWithTag("camera-list").performScrollToIndex(1)
         compose.onNodeWithText("Выполняется проверка резервных копий").assertIsDisplayed()
-        compose.onNodeWithText("Шаг 2 из 4: Вычисление checksum — 4 / 12 (33%)").assertIsDisplayed()
+        compose.onNodeWithTag("camera-list").performScrollToIndex(3)
+        compose.onNodeWithText("Шаг 2 из 4: Вычисление checksum — 4 / 12 (33%)").performScrollTo().assertIsDisplayed()
         screenshot("04-check-running")
         compose.runOnIdle {
             state = state.copy(cameraCheck = state.cameraCheck!!.let { it.copy(
                 check = it.check.copy(state = CameraCheckState.AWAITING_DECISION, stage = CameraCheckStage.DONE),
                 counts = CameraCheckCounts(total = 12, confirmed = 9, missing = 3)) })
         }
-        compose.onNodeWithTag("camera-list").performScrollToIndex(2)
-        compose.onNodeWithText("Не найдено на сервере: 3").assertIsDisplayed()
+        compose.onNodeWithTag("camera-list").performScrollToIndex(3)
+        compose.onNodeWithText("Не найдено на сервере: 3").performScrollTo().assertIsDisplayed()
         screenshot("05-check-decision")
         compose.onNodeWithText("Позже").performClick()
         compose.onNodeWithText("Автоматическая загрузка камеры приостановлена: 3 файла ждут решения.").assertIsDisplayed()

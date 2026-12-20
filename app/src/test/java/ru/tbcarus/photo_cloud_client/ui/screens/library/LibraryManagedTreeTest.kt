@@ -57,7 +57,7 @@ class LibraryManagedTreeTest {
 
     @Test
     fun containerAndActiveSourceAreMarked() {
-        assertEquals("Резервные копии фото", folderSubtitle(camera))
+        assertEquals("Резервные копии фото и видео", folderSubtitle(camera))
         assertEquals("Автоматическая загрузка папок", folderSubtitle(autoUploads))
         assertEquals("Источник автоматической загрузки", folderSubtitle(active))
         assertNull(folderSubtitle(nested))

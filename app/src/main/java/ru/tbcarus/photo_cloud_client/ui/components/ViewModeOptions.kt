@@ -10,8 +10,8 @@ import ru.tbcarus.photo_cloud_client.core.server.LibraryViewMode
 
 fun LibraryViewMode.label(): String = when (this) {
     LibraryViewMode.LIST -> "Список"
-    LibraryViewMode.TILES_2 -> "Плитки 2"
-    LibraryViewMode.TILES_3 -> "Плитки 3"
+    LibraryViewMode.TILES_2 -> "Плитки в 2 столбца"
+    LibraryViewMode.TILES_3 -> "Плитки в 3 столбца"
     LibraryViewMode.GALLERY -> "Галерея"
 }
 

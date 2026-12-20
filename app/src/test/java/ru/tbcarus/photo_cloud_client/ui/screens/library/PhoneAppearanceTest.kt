@@ -39,6 +39,12 @@ class PhoneAppearanceTest {
         assertEquals("Pictures/UI04", phoneFolderPath(b, listOf(a, b)))
         assertEquals("Внутренняя память • DCIM/UI04", phoneFolderPath(a, listOf(a, b, c)))
         assertEquals("Внешняя память • DCIM/UI04", phoneFolderPath(c, listOf(a, b, c)))
+        assertEquals("DCIM/UI04", phoneFolderShortPath(a, listOf(a, b)))
+        assertEquals("Pictures/UI04", phoneFolderShortPath(b, listOf(a, b)))
+        assertEquals("Внутренняя память • DCIM/UI04", phoneFolderShortPath(a, listOf(a, b, c)))
+        assertEquals("Внешняя память • DCIM/UI04", phoneFolderShortPath(c, listOf(a, b, c)))
+        val long = "external_primary/Pictures/Travel/2026/Camera/"
+        assertEquals("…/Camera", phoneFolderShortPath(long, listOf(long)))
         assertEquals("Внутренняя память", phoneFolderName("external_primary/", emptyList()))
         assertEquals("Внутренняя память", phoneFolderPath("external_primary", listOf("external_primary")))
         assertNotEquals(phoneVolumeLabel("a", listOf("a", "b")), phoneVolumeLabel("b", listOf("a", "b")))

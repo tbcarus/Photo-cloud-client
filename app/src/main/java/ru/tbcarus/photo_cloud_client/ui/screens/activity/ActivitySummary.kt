@@ -8,7 +8,7 @@ import ru.tbcarus.photo_cloud_client.transfer.TransferState
 import ru.tbcarus.photo_cloud_client.ui.screens.files.FilesUiState
 import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupUiState
 
-data class ActivitySummary(val text: String, val warning: String? = null)
+data class ActivitySummary(val text: String, val warning: String? = null, val transferAttention: Int = 0)
 
 fun cameraSummary(state: FilesUiState): ActivitySummary {
     val check = state.cameraCheck?.check
@@ -82,5 +82,5 @@ fun transfersSummary(operations: List<ru.tbcarus.photo_cloud_client.transfer.Tra
     val text = ru.tbcarus.photo_cloud_client.transfer.transferIndicator(operations)
     val attention = operations.count { it.category == ru.tbcarus.photo_cloud_client.transfer.ManualUploadCategory.ATTENTION }
     return ActivitySummary(text.ifEmpty { "Нет текущих передач" },
-        if (attention > 0) "Передачи требуют внимания: $attention" else null)
+        if (attention > 0) "Требуют внимания: $attention" else null, attention)
 }

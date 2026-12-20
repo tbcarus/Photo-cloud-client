@@ -38,7 +38,7 @@ fun checkProgressText(progress: CheckProgress): String {
 
 fun checkErrorText(error: CameraCheckError?): String = when (error) {
     CameraCheckError.NO_MEDIA_PERMISSION ->
-        "Нет полного доступа к фото. Выдайте доступ на экране Settings — проверка продолжится."
+        "Нет полного доступа к фото. Выдайте доступ на экране «Настройки» — проверка продолжится."
     CameraCheckError.SCAN_INCOMPLETE ->
         "Не удалось прочитать список фото полностью. По неполному списку проверка не выполняется."
     CameraCheckError.SCAN_FAILED -> "Не удалось просканировать фото."

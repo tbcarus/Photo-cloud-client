@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import ru.tbcarus.photo_cloud_client.R
 import ru.tbcarus.photo_cloud_client.media.hasAnyMediaReadPermission
 import ru.tbcarus.photo_cloud_client.ui.components.OnResumeEffect
 import ru.tbcarus.photo_cloud_client.ui.screens.files.FilesViewModel
@@ -47,43 +49,42 @@ fun ActivityContent(camera: ActivitySummary, folders: ActivitySummary, transfers
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(paused)
-        val warnings = listOf(camera to onCamera, folders to onFolders, transfers to onTransfers)
-            .filter { it.first.warning != null }
-        if (warnings.isNotEmpty()) {
-            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth().testTag("activity-warnings")) {
-                Column(Modifier.padding(8.dp)) {
-                    warnings.forEach { (summary, action) ->
-                        TextButton(onClick = action, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.WarningAmber, null, tint = MaterialTheme.colorScheme.error)
-                            Spacer(Modifier.width(10.dp))
-                            Text(summary.warning!!, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer)
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
-                        }
-                    }
-                }
-            }
-        }
         ActivityRow("Камера", Icons.Default.CameraAlt, camera, onCamera)
-        ActivityRow("Папки", Icons.Default.Folder, folders, onFolders)
+        ActivityRow(stringResource(R.string.connected_folders), Icons.Default.Folder, folders, onFolders)
         ActivityRow("Передачи", Icons.Default.SyncAlt, transfers, onTransfers)
     }
 }
 
 @Composable
 private fun ActivityRow(title: String, icon: ImageVector, summary: ActivitySummary, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
+    val attention = summary.warning != null
+    Surface(onClick = onClick, shape = MaterialTheme.shapes.medium,
+        color = if (attention) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth().testTag("activity-$title")) {
         Row(Modifier.heightIn(min = 80.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Icon(if (attention) Icons.Default.WarningAmber else icon, null,
+                tint = if (attention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(summary.text, style = MaterialTheme.typography.bodyMedium,
-                    color = if (summary.warning == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                Text((if (summary.transferAttention > 0) stringResource(transferAttentionResource(summary.transferAttention), summary.transferAttention)
+                    else summary.warning?.let(::activityWarningText) ?: summary.text).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
+                    color = if (attention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(8.dp))
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+internal fun activityWarningText(warning: String): String = warning
+    .removePrefix("Камера на паузе: ")
+    .removePrefix("Камера: ")
+    .removePrefix("Папки: ")
+    .removePrefix("Передачи ")
+
+private fun transferAttentionResource(count: Int): Int = when {
+    count % 10 == 1 && count % 100 != 11 -> R.string.transfers_attention_one
+    count % 10 in 2..4 && count % 100 !in 12..14 -> R.string.transfers_attention_few
+    else -> R.string.transfers_attention_many
 }

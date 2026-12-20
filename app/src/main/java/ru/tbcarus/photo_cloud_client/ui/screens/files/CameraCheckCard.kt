@@ -1,6 +1,10 @@
 package ru.tbcarus.photo_cloud_client.ui.screens.files
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,25 +39,28 @@ data class CameraCheckActions(
     val onDismiss: () -> Unit = {}
 )
 
+private val CheckActionsStackWidth = 360.dp
+
 /**
  * Ручная сверка Camera (Q-01): кнопка запуска, прогресс по стадиям, ошибка, итог и решение по отсутствующим.
  * Всё состояние читается из Room через [view]; [busy] блокирует кнопки на время действия.
  */
 @Composable
-fun CameraCheckCard(view: CameraCheckView?, busy: Boolean, message: String?, actions: CameraCheckActions) {
+fun CameraCheckCard(view: CameraCheckView?, busy: Boolean, message: String?, actions: CameraCheckActions,
+                    retryFailed: Boolean = false, retryingFailed: Boolean = false, onRetryFailed: () -> Unit = {}) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text("Проверка резервных копий", style = MaterialTheme.typography.titleSmall)
-            Small("Проверяет, что фотографии и видео с камеры телефона действительно присутствуют в облаке, даже если ранее они были отмечены как загруженные")
+            Small("Проверяет наличие копий фото и видео в облаке. Содержимое файлов не проверяется.")
             when (view?.check?.state) {
-                null -> Idle(busy, actions)
+                null -> Idle(busy, actions, retryFailed, retryingFailed, onRetryFailed)
                 CameraCheckState.RUNNING -> Running(view, busy, actions)
                 CameraCheckState.ERROR -> Failed(view, busy, actions)
                 CameraCheckState.AWAITING_DECISION -> Awaiting(view, busy, actions)
-                CameraCheckState.FINISHED -> Finished(view, busy, actions)
+                CameraCheckState.FINISHED -> Finished(view, busy, actions, retryFailed, retryingFailed, onRetryFailed)
             }
             message?.let {
                 Spacer(Modifier.height(4.dp))
@@ -64,9 +71,10 @@ fun CameraCheckCard(view: CameraCheckView?, busy: Boolean, message: String?, act
 }
 
 @Composable
-private fun Idle(busy: Boolean, actions: CameraCheckActions) {
+private fun Idle(busy: Boolean, actions: CameraCheckActions, retryFailed: Boolean,
+                 retryingFailed: Boolean, onRetryFailed: () -> Unit) {
     Small("На время проверки и до вашего решения загрузки камеры приостанавливаются.")
-    Button(onClick = actions.onStart, enabled = !busy) { Text("Проверить копии") }
+    CheckAndRetry(busy, actions, retryFailed, retryingFailed, onRetryFailed)
 }
 
 @Composable
@@ -134,13 +142,32 @@ private fun Awaiting(view: CameraCheckView, busy: Boolean, actions: CameraCheckA
 }
 
 @Composable
-private fun Finished(view: CameraCheckView, busy: Boolean, actions: CameraCheckActions) {
+private fun Finished(view: CameraCheckView, busy: Boolean, actions: CameraCheckActions,
+                     retryFailed: Boolean, retryingFailed: Boolean, onRetryFailed: () -> Unit) {
     checkSummaryLines(view).forEach { Small(it) }
     Small(checkFinishedText(view))
-    Row {
-        Button(onClick = actions.onStart, enabled = !busy) { Text("Проверить копии") }
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(onClick = actions.onDismiss, enabled = !busy) { Text("Закрыть") }
+    CheckAndRetry(busy, actions, retryFailed, retryingFailed, onRetryFailed)
+    OutlinedButton(onClick = actions.onDismiss, enabled = !busy) { Text("Закрыть") }
+}
+
+@Composable
+private fun CheckAndRetry(busy: Boolean, actions: CameraCheckActions, retryFailed: Boolean,
+                          retryingFailed: Boolean, onRetryFailed: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val start: @Composable () -> Unit = {
+            Button(onClick = actions.onStart, enabled = !busy) { Text("Проверить копии") }
+        }
+        val retry: @Composable () -> Unit = {
+            if (retryFailed) TextButton(onClick = onRetryFailed, enabled = !retryingFailed) { Text("Повторить загрузку") }
+        }
+        if (retryFailed && maxWidth < CheckActionsStackWidth * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
+            Column(Modifier.fillMaxWidth()) {
+                start()
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { retry() }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { start(); retry() }
+        }
     }
 }
 

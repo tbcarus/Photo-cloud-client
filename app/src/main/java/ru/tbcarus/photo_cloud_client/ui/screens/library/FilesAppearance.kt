@@ -12,28 +12,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import ru.tbcarus.photo_cloud_client.media.BackupState
 import ru.tbcarus.photo_cloud_client.ui.screens.files.backupTitle
 
-// Локальная палитра вкладки «Файлы», не зависит от обоев и темы устройства.
-internal val FilesColorScheme = lightColorScheme(
-    primary = Color(0xFF3569A8),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEAF2FC),
-    onPrimaryContainer = Color(0xFF204D80),
-    secondaryContainer = Color(0xFFE3EDFA),
-    onSecondaryContainer = Color(0xFF204D80),
-    background = Color(0xFFF6F8FB),
-    surface = Color.White,
-    surfaceVariant = Color(0xFFF0F3F7),
-    onBackground = Color(0xFF202C3B),
-    onSurface = Color(0xFF202C3B),
-    onSurfaceVariant = Color(0xFF596779),
-    outlineVariant = Color(0xFFE0E6EE)
-)
+internal val FilesColorScheme = ru.tbcarus.photo_cloud_client.ui.theme.CloudColorScheme
 
 @Composable
 internal fun BackupSummary(state: BackupState?, onOpenActivity: () -> Unit) {

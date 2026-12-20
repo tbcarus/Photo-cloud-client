@@ -31,15 +31,30 @@ class ActivityScreenTest {
             }
         }
         compose.onNodeWithTag("activity-warnings").assertDoesNotExist()
-        listOf("Камера" to "camera", "Папки" to "folders", "Передачи" to "transfers").forEach { (title, route) ->
+        listOf("Камера" to "camera", "Подключённые папки" to "folders", "Передачи" to "transfers").forEach { (title, route) ->
             compose.onNodeWithTag("activity-$title").assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(route, target) }
         }
         compose.runOnIdle { camera.value = ActivitySummary("На паузе", "Требуется решение Q-01") }
-        compose.onNodeWithText("На паузе").assertIsDisplayed()
+        compose.onNodeWithText("На паузе").assertDoesNotExist()
         compose.onNodeWithText("Требуется решение Q-01").performClick()
         compose.runOnIdle { assertEquals("camera", target); camera.value = ActivitySummary("Все сохранено") }
         compose.onNodeWithTag("activity-warnings").assertDoesNotExist()
         compose.onNodeWithText("Все сохранено").assertIsDisplayed()
+    }
+
+    @Test fun transferAttentionUsesRussianPluralForms() {
+        val attention = mutableStateOf(1)
+        compose.setContent {
+            MaterialTheme {
+                ActivityContent(ActivitySummary("Камера"), ActivitySummary("Папки"),
+                    ActivitySummary("Передачи", "Требуют внимания", attention.value), {}, {}, {})
+            }
+        }
+        listOf(1 to "Требует внимания 1 передача", 2 to "Требуют внимания 2 передачи",
+            5 to "Требуют внимания 5 передач").forEach { (count, label) ->
+            compose.runOnIdle { attention.value = count }
+            compose.onNodeWithText(label).assertExists()
+        }
     }
 }

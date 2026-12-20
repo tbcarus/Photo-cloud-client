@@ -66,14 +66,14 @@ class FilesAppearanceTest {
             compose.onNodeWithText("Photo Cloud").assertDoesNotExist()
             compose.onNodeWithTag("library-path").assertTextEquals("Корень")
             screenshot("root-3")
-            selectView("Плитки 2")
+            selectView("Плитки в 2 столбца")
             screenshot("root-2")
             runBlocking { assertEquals(LibraryViewMode.TILES_2, ServerPreferences(instrumentation.targetContext).libraryViewMode().first()) }
             scenario.recreate()
             waitFor(hasTestTag("tile-Поездка"))
             compose.onNodeWithContentDescription("Представление файлов").performClick()
-            compose.onNodeWithText("Плитки 2").assertIsSelected()
-            compose.onNodeWithText("Плитки 3").performClick()
+            compose.onNodeWithText("Плитки в 2 столбца").assertIsSelected()
+            compose.onNodeWithText("Плитки в 3 столбца").performClick()
 
             compose.onNodeWithTag("tile-Пустая папка").performClick()
             waitFor(hasText("Папка пуста"))

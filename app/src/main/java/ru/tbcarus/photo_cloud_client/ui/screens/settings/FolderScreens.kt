@@ -15,8 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import ru.tbcarus.photo_cloud_client.R
 import ru.tbcarus.photo_cloud_client.backup.*
 import ru.tbcarus.photo_cloud_client.ui.components.OnResumeEffect
+import ru.tbcarus.photo_cloud_client.ui.components.FileStatistic
+import ru.tbcarus.photo_cloud_client.ui.components.FileStatistics
 
 @Composable
 fun FolderListScreen(viewModel: FolderBackupViewModel, onSource: (Long) -> Unit) {
@@ -104,7 +108,6 @@ fun FolderDetailContent(state: FolderBackupUiState, sourceId: Long, onCloud: () 
         else {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(source.localName, style = MaterialTheme.typography.headlineSmall)
                     Text(localFolderPath(source), style = MaterialTheme.typography.bodyMedium)
                     Text("В облаке: AutoUploads/${source.serverName}", style = MaterialTheme.typography.bodyMedium)
                     Text(folderStatus(source, state.counters[source.id]),
@@ -116,13 +119,15 @@ fun FolderDetailContent(state: FolderBackupUiState, sourceId: Long, onCloud: () 
                 }
             }
             if (source.registrationState == RegistrationState.ACTIVE || source.registrationState == RegistrationState.REMOTE_DISABLED) item {
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Файлы", style = MaterialTheme.typography.titleMedium)
                         if (summary == null) Text("Получаем статистику…") else {
-                            Text("Обнаружено: ${summary.total} · Сохранено: ${summary.saved}")
-                            Text("Ожидают: ${summary.waiting} · В обработке: ${summary.processing}")
-                            Text("Ошибки: ${summary.errors} · Пропущено: ${summary.skipped}")
+                            FileStatistics(listOf(
+                                FileStatistic(stringResource(R.string.stats_detected), summary.total), FileStatistic(stringResource(R.string.stats_saved), summary.saved),
+                                FileStatistic(stringResource(R.string.stats_waiting), summary.waiting), FileStatistic(stringResource(R.string.stats_processing), summary.processing),
+                                FileStatistic(stringResource(R.string.stats_errors), summary.errors, error = true), FileStatistic(stringResource(R.string.stats_skipped), summary.skipped)
+                            ))
                             Text("По последней проверке доступных файлов.", style = MaterialTheme.typography.bodySmall)
                         }
                     }

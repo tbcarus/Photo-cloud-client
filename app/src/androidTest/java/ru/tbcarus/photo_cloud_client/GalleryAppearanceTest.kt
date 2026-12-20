@@ -73,12 +73,12 @@ class GalleryAppearanceTest {
             compose.onNodeWithContentDescription("Закрыть просмотр").performClick()
             assertEquals(position, compose.onNodeWithTag(photoTag).fetchSemanticsNode().boundsInRoot)
             repeat(3) { compose.onNodeWithTag("library-grid").performTouchInput { swipeUp() } }
-            selectView("Плитки 2")
+            selectView("Плитки в 2 столбца")
             compose.onNodeWithContentDescription("К родительской папке").performClick()
             waitFor(hasTestTag("tile-Поездка"))
             compose.onNodeWithContentDescription("Представление файлов").performClick()
-            compose.onNodeWithText("Плитки 3").assertIsSelected()
-            compose.onNodeWithText("Плитки 3").performClick()
+            compose.onNodeWithText("Плитки в 3 столбца").assertIsSelected()
+            compose.onNodeWithText("Плитки в 3 столбца").performClick()
             compose.onNodeWithTag("tile-Поездка").performClick()
             waitFor(hasTestTag("file-icon-13"))
             selectView("Галерея")
@@ -132,8 +132,8 @@ class GalleryAppearanceTest {
             compose.onNodeWithText("Camera", substring = false).performClick()
             waitFor(hasTestTag("tile-Фото 00000.jpg"))
             compose.onNodeWithContentDescription("Представление файлов").performClick()
-            compose.onNodeWithText("Плитки 2").assertIsSelected()
-            compose.onNodeWithText("Плитки 2").performClick()
+            compose.onNodeWithText("Плитки в 2 столбца").assertIsSelected()
+            compose.onNodeWithText("Плитки в 2 столбца").performClick()
         }
     }
 }

@@ -57,6 +57,7 @@ class SettingsNavigationTest {
             waitFor(hasTestTag("settings-section-0"))
             (0..5).forEach { compose.onNodeWithTag("settings-content-$it").assertDoesNotExist() }
             screenshot("01-settings")
+            compose.ui07Screenshot("settings-root")
             section(0)
             screenshot("02-account")
             compose.onNodeWithText("Выйти").performClick()
@@ -71,6 +72,7 @@ class SettingsNavigationTest {
             waitFor(hasText("Резервное копирование приостановлено"))
             compose.waitUntil(10_000) { runBlocking { preferences.backupPaused().first() } }
             screenshot("05-backup-paused")
+            compose.ui07Screenshot("settings-backup-paused")
             activity.recreate()
             waitFor(hasTestTag("settings-content-2"))
             compose.onNode(isToggleable()).assertIsOn()
@@ -87,9 +89,10 @@ class SettingsNavigationTest {
             compose.onNodeWithContentDescription("Назад").performClick()
             section(3)
             screenshot("06-permissions")
+            compose.ui07Screenshot("settings-permissions")
             section(4)
             screenshot("07-appearance")
-            compose.onAllNodesWithText("Плитки 3")[0].performScrollTo().performClick()
+            compose.onAllNodesWithText("Плитки в 3 столбца")[0].performScrollTo().performClick()
             compose.onNodeWithText("Список").performClick()
             compose.waitUntil(10_000) { runBlocking { preferences.libraryViewMode().first() == LibraryViewMode.LIST } }
             section(5)
@@ -98,16 +101,18 @@ class SettingsNavigationTest {
             waitFor(hasTestTag("backup-summary"))
             compose.onNodeWithText("Резервное копирование приостановлено").assertExists()
             screenshot("09-files-paused")
+            compose.ui07Screenshot("files-root")
             compose.onNodeWithContentDescription("Представление файлов").performClick()
-            compose.onNodeWithText("Плитки 2").performClick()
+            compose.onNodeWithText("Плитки в 2 столбца").performClick()
             compose.waitUntil(10_000) { runBlocking { preferences.libraryViewMode().first() == LibraryViewMode.TILES_2 } }
             compose.onNodeWithText("Настройки").performClick()
             section(4)
-            compose.onNodeWithText("Плитки 2").assertExists()
+            compose.onNodeWithText("Плитки в 2 столбца").assertExists()
             compose.onNodeWithText("Активность").performClick()
             waitFor(hasTestTag("activity-Камера"))
             compose.onNodeWithText("Резервное копирование приостановлено").assertExists()
             screenshot("10-activity-paused")
+            compose.ui07Screenshot("activity-paused")
             // Состояние оставлено для отдельной проверки после остановки процесса.
         }
     }
@@ -130,7 +135,7 @@ class SettingsNavigationTest {
             waitFor(hasText("Резервное копирование приостановлено"))
             screenshot("11-camera-paused")
             compose.onNodeWithContentDescription("Назад").performClick()
-            compose.onNodeWithTag("activity-Папки").performClick()
+            compose.onNodeWithTag("activity-Подключённые папки").performClick()
             waitFor(hasText("Резервное копирование приостановлено"))
             screenshot("12-folders-paused")
             compose.onNodeWithContentDescription("Назад").performClick()
@@ -152,11 +157,22 @@ class SettingsNavigationTest {
             listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO,
                 android.Manifest.permission.ACCESS_MEDIA_LOCATION).forEach { automation.grantRuntimePermission(context.packageName, it) }
             activity.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
-            waitFor(hasText("Доступ к фотографиям предоставлен"))
-            compose.onNodeWithText("Доступ к видео предоставлен").assertExists()
-            compose.onNodeWithText("Доступ к геоданным предоставлен").performScrollTo().assertIsDisplayed()
+            waitFor(hasText("Полный доступ"))
+            compose.onAllNodesWithText("Полный доступ").assertCountEquals(3)
+            compose.onNodeWithText("Геоданные").performScrollTo().assertIsDisplayed()
             section(5)
             compose.onNodeWithText("Номер сборки ${BuildConfig.VERSION_CODE}").performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    @Test fun savedSessionOpensFilesAndActivityWithoutNetwork() {
+        require(InstrumentationRegistry.getArguments().getString("isolatedUi06") == "true")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor(hasText("В облаке"))
+            compose.onNodeWithText("Файлы").assertExists()
+            compose.onNodeWithText("Активность").performClick()
+            waitFor(hasTestTag("activity-Камера"))
+            compose.onNodeWithTag("activity-Подключённые папки").assertExists()
         }
     }
 

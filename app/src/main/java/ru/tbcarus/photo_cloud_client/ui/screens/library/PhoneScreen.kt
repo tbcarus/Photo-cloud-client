@@ -144,7 +144,8 @@ fun PhoneScreen(viewModel: PhoneViewModel = androidx.hilt.navigation.compose.hil
                     items(entries, key = { it.key }) { (path, content) ->
                         LibraryTile(name = phoneFolderName(path, volumes), actions = emptyList(), selected = null,
                             onClick = { folder = path; selected = arrayListOf() }, onLongClick = null,
-                            subtitle = "${phoneFileCount(content.size)}\n${phoneFolderPath(path, folders.keys)}") {
+                            subtitle = "${phoneFileCount(content.size)}\n${phoneFolderShortPath(path, folders.keys)}",
+                            subtitleDescription = "${phoneFileCount(content.size)}; ${phoneFolderPath(path, folders.keys)}") {
                             PhoneThumbnail(content.first(), Modifier.fillMaxSize(), folderCover = true)
                         }
                     }

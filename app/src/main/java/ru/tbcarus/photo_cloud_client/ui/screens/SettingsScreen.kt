@@ -130,12 +130,10 @@ fun SettingsScreen(
     ) { section ->
         when (section) {
             0 -> {
-                Text(account.userEmail ?: "Вы не вошли в аккаунт", style = MaterialTheme.typography.bodyLarge)
                 if (account.isLoggedIn) TextButton(onClick = { logout = true }, enabled = account.status != ru.tbcarus.photo_cloud_client.ui.components.ConnectionStatus.LOADING) { Text("Выйти") }
                 else TextButton(onClick = onOpenAccount) { Text("Войти") }
             }
             1 -> {
-                Text(address)
                 TextButton(onClick = onOpenNetwork) { Text("Изменить и проверить адрес") }
             }
             2 -> {
@@ -144,10 +142,9 @@ fun SettingsScreen(
                     Switch(checked = paused, onCheckedChange = viewModel::setPaused, enabled = !saving)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (paused) ru.tbcarus.photo_cloud_client.ui.components.BackupPauseNotice(true)
                 NetworkModeSection(networkMode, viewModel::setBackupNetworkMode)
-                TextButton(onClick = onOpenCamera) { Text("Камера") }
-                TextButton(onClick = onOpenFolders) { Text("Подключённые папки") }
+                TextButton(onClick = onOpenCamera) { Text("Камера"); Icon(Icons.Default.ChevronRight, null) }
+                TextButton(onClick = onOpenFolders) { Text(stringResource(R.string.connected_folders)); Icon(Icons.Default.ChevronRight, null) }
             }
             3 -> {
         PhotoAccessSection(
@@ -159,7 +156,6 @@ fun SettingsScreen(
             },
             onOpenSettings = { context.startActivity(context.appSettingsIntent()) }
         )
-        Spacer(Modifier.height(24.dp))
         VideoAccessSection(
             access = videoAccess,
             blocked = videoRequest.blocked,
@@ -169,7 +165,6 @@ fun SettingsScreen(
             },
             onOpenSettings = { context.startActivity(context.appSettingsIntent()) }
         )
-        Spacer(Modifier.height(24.dp))
         MediaLocationSection(
             photoAccessGranted = photoAccess == MediaAccess.FULL,
             granted = locationGranted,
@@ -210,30 +205,15 @@ private fun VideoAccessSection(
     onRequest: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    SectionHeader(
-        title = "Доступ к видео",
-        description = "Для автоматического копирования видео из DCIM/Camera нужен доступ ко всем видео"
-    )
-    when (access) {
-        MediaAccess.FULL -> GrantedButton("Доступ к видео предоставлен")
-        MediaAccess.PARTIAL -> {
-            Text(
-                "Доступ только к выбранным видео. Для автоматической синхронизации нужен доступ ко всем.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-            Spacer(Modifier.height(8.dp))
-            RequestButton("Разрешить доступ ко всем видео", blocked, onRequest, onOpenSettings)
-        }
-        MediaAccess.NONE -> RequestButton("Разрешить доступ к видео", blocked, onRequest, onOpenSettings)
-    }
+    PermissionRow("Видео", accessLabel(access), if (access == MediaAccess.FULL) "Настройки" else if (blocked) "Настройки" else "Разрешить",
+        if (access == MediaAccess.FULL || blocked) onOpenSettings else onRequest)
 }
 
 @Composable
 private fun NetworkModeSection(mode: BackupNetworkMode, onSelect: (BackupNetworkMode) -> Unit) {
     SectionHeader(
         title = "Сеть для автоматического резервирования",
-        description = "Относится к фото и видео камеры, а также к выбранным папкам. Ручная загрузка доступна в любой сети."
+        description = "Автоматические копии — в выбранной сети. Ручная загрузка — в любой."
     )
     listOf(
         BackupNetworkMode.WIFI_ONLY to "Только Wi-Fi",
@@ -253,23 +233,8 @@ private fun PhotoAccessSection(
     onRequest: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    SectionHeader(
-        title = "Доступ к фотографиям",
-        description = "Без доступа ко всем фотографиям резервное копирование не выполняется"
-    )
-    when (access) {
-        MediaAccess.FULL -> GrantedButton("Доступ к фотографиям предоставлен")
-        MediaAccess.PARTIAL -> {
-            Text(
-                text = "Доступ только к выбранным фотографиям. Для автоматической синхронизации нужен доступ ко всем.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-            Spacer(Modifier.height(8.dp))
-            RequestButton("Разрешить доступ ко всем фотографиям", blocked, onRequest, onOpenSettings)
-        }
-        MediaAccess.NONE -> RequestButton("Разрешить доступ к фотографиям", blocked, onRequest, onOpenSettings)
-    }
+    PermissionRow("Фото", accessLabel(access), if (access == MediaAccess.FULL || blocked) "Настройки" else "Разрешить",
+        if (access == MediaAccess.FULL || blocked) onOpenSettings else onRequest)
 }
 
 @Composable
@@ -280,51 +245,64 @@ private fun MediaLocationSection(
     onRequest: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    SectionHeader(
-        title = "Геоданные фотографий",
-        description = "Разрешение позволяет сохранять GPS-координаты фотографий при резервном копировании",
-        enabled = photoAccessGranted
-    )
-    when {
-        // Без полного доступа к фото геоданные бесполезны: блок неактивен, ACCESS_MEDIA_LOCATION не проверяется.
-        !photoAccessGranted -> Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
-            Text("Сначала разрешите доступ к фотографиям")
+    PermissionRow("Геоданные", when {
+        !photoAccessGranted -> "Сначала разрешите фото"
+        granted -> "Полный доступ"
+        else -> "Нет доступа"
+    }, if (granted || blocked) "Настройки" else "Разрешить",
+        if (granted || blocked) onOpenSettings else onRequest, enabled = photoAccessGranted)
+    Text("Разрешение позволяет сохранять GPS-координаты фотографий при резервном копировании",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private val PermissionActionStackWidth = 340.dp
+
+private fun accessLabel(access: MediaAccess): String = when (access) {
+    MediaAccess.FULL -> "Полный доступ"
+    MediaAccess.PARTIAL -> "Частичный доступ"
+    MediaAccess.NONE -> "Нет доступа"
+}
+
+@Composable
+private fun PermissionRow(title: String, status: String, action: String, onAction: () -> Unit, enabled: Boolean = true) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val details: @Composable () -> Unit = {
+            Column {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(status, style = MaterialTheme.typography.bodySmall,
+                    color = if (status == "Частичный доступ") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        granted -> GrantedButton("Доступ к геоданным предоставлен")
-        else -> RequestButton("Разрешить доступ к геоданным", blocked, onRequest, onOpenSettings)
+        if (maxWidth < PermissionActionStackWidth * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
+            Column { details(); TextButton(onClick = onAction, enabled = enabled) { Text(action) } }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { details() }
+                TextButton(onClick = onAction, enabled = enabled) { Text(action) }
+            }
+        }
     }
 }
 
 @Composable
-private fun SectionHeader(title: String, description: String, enabled: Boolean = true) {
-    val disabledAlpha = if (enabled) 1f else 0.38f
+private fun SectionHeader(title: String, description: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+        color = MaterialTheme.colorScheme.onSurface
     )
     Spacer(Modifier.height(4.dp))
     Text(
         text = description,
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = disabledAlpha)
+        color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(4.dp))
 }
 
 @Composable
 private fun GrantedButton(text: String) {
-    Button(
-        onClick = {},
-        enabled = false,
-        colors = ButtonDefaults.buttonColors(
-            disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-            disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(text)
-    }
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Кнопка запроса; если Android перестал показывать диалог — переход в настройки приложения. */
@@ -336,12 +314,11 @@ private fun RequestButton(text: String, blocked: Boolean, onRequest: () -> Unit,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error
         )
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onOpenSettings) {
             Text("Открыть настройки приложения")
         }
     } else {
-        Button(onClick = onRequest, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onRequest) {
             Text(text)
         }
     }

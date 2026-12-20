@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.compose.rememberNavController
@@ -46,9 +47,11 @@ import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryPdfViewer
 import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryVideoPlayer
 import ru.tbcarus.photo_cloud_client.ui.screens.library.LibraryViewModel
 import ru.tbcarus.photo_cloud_client.ui.screens.network.NetworkViewModel
+import ru.tbcarus.photo_cloud_client.ui.screens.settings.FolderBackupViewModel
 import ru.tbcarus.photo_cloud_client.ui.screens.notifications.NotificationBell
 import ru.tbcarus.photo_cloud_client.ui.screens.notifications.NotificationsViewModel
 import ru.tbcarus.photo_cloud_client.utils.Routes
+import ru.tbcarus.photo_cloud_client.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,7 +92,13 @@ private fun MainContent(
     startDestination: String
 ) {
     val navController = rememberNavController()
-    val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+    val currentEntry = navController.currentBackStackEntryAsState().value
+    val currentRoute = currentEntry?.destination?.route
+    val folderTitle = if (currentRoute == Routes.FolderDetails) {
+        val folders: FolderBackupViewModel = hiltViewModel(currentEntry)
+        val state by folders.uiState.collectAsState()
+        state.sources.find { it.id == currentEntry.arguments?.getLong("sourceId") }?.localName ?: "Папка"
+    } else null
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -144,14 +153,13 @@ private fun MainContent(
         Box {
             Scaffold(
                 topBar = {
-                    if (currentRoute != Routes.Library) TopAppBar(
+                    if (currentRoute != Routes.Library && currentRoute != Routes.Settings && currentRoute != Routes.Files) TopAppBar(
                         title = { Text(when (currentRoute) {
-                            Routes.Settings -> "Настройки"
-                            Routes.Files -> "Активность"
+                            Routes.Settings, Routes.Files -> "PhotoCloud"
                             Routes.CameraActivity -> "Камера"
                             Routes.CameraAllFiles -> "Все файлы"
-                            Routes.FolderActivity -> "Папки"
-                            Routes.FolderDetails -> "Подробности папки"
+                            Routes.FolderActivity -> stringResource(R.string.connected_folders)
+                            Routes.FolderDetails -> folderTitle ?: "Папка"
                             Routes.TransferActivity -> "Передачи"
                             Routes.TransferDetails -> "Подробности передачи"
                             else -> "Photo Cloud"
@@ -171,7 +179,7 @@ private fun MainContent(
                                 TextButton(onClick = { navController.navigate(Routes.Network) }) { Text("Сервер") }
                             }
                             // Только при входе в аккаунт и не на экране входа.
-                            if (notifications.hasSession && currentRoute != Routes.Login) {
+                            if (notifications.hasSession && currentRoute != Routes.Login && currentRoute != Routes.FolderDetails) {
                                 NotificationBell(notifications.unreadCount) {
                                     navController.navigate(Routes.Notifications) { launchSingleTop = true }
                                 }

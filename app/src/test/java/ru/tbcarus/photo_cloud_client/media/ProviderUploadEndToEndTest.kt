@@ -487,7 +487,7 @@ class ProviderUploadEndToEndTest {
         assertEquals(1, paths.count { it == "/api/v1/files/upload" })
     }
 
-    // --- Ручной повтор FAILED (кнопка «Повторить ошибки» на Files) ---
+    // --- Ручной повтор FAILED (кнопка «Повторить загрузку» на Files) ---
 
     @Test
     fun manualRetrySyncsAllFailedPhotosAndLeavesSyncedOnesAlone() = runBlocking {

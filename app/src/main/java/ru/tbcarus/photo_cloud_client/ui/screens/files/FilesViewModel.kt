@@ -61,7 +61,7 @@ class FilesViewModel @Inject constructor(
 
     fun startCheck() = checkAction {
         when (val result = cameraCheck.start()) {
-            CheckStartResult.NoPermission -> "Нет полного доступа к фото. Выдайте доступ на экране Settings."
+            CheckStartResult.NoPermission -> "Нет полного доступа к фото. Выдайте доступ на экране «Настройки»."
             CheckStartResult.NotSignedIn -> "Вход не выполнен. Войдите на экране Login."
             CheckStartResult.NoServer -> "Адрес сервера не задан. Укажите его на экране Network."
             CheckStartResult.AlreadyRunning -> "Проверка уже выполняется."
@@ -71,7 +71,7 @@ class FilesViewModel @Inject constructor(
 
     fun retryCheck() = checkAction {
         when (val result = cameraCheck.retry()) {
-            CheckStartResult.NoPermission -> "Нет полного доступа к фото. Выдайте доступ на экране Settings."
+            CheckStartResult.NoPermission -> "Нет полного доступа к фото. Выдайте доступ на экране «Настройки»."
             CheckStartResult.NotSignedIn -> "Вход не выполнен. Войдите на экране Login."
             CheckStartResult.NoServer -> "Адрес сервера не задан. Укажите его на экране Network."
             CheckStartResult.AlreadyRunning -> null
@@ -100,7 +100,7 @@ class FilesViewModel @Inject constructor(
     fun confirmCheckUpload() = checkAction {
         when (val result = cameraCheck.confirmUpload()) {
             ConfirmUploadResult.NotAwaiting -> null
-            ConfirmUploadResult.NoPermission -> "Нет полного доступа к фото. Выдайте доступ на экране Settings."
+            ConfirmUploadResult.NoPermission -> "Нет полного доступа к фото. Выдайте доступ на экране «Настройки»."
             ConfirmUploadResult.NotSignedIn -> "Вход не выполнен или адрес сервера не задан."
             ConfirmUploadResult.DestinationChanged ->
                 "Результат получен для другого сервера или аккаунта. Откажитесь от проверки и запустите новую."
@@ -146,7 +146,7 @@ class FilesViewModel @Inject constructor(
             val message = try {
                 when (val result = failedRetry.retryAll()) {
                     FailedRetryResult.NoPermission -> RetryMessage(
-                        "Нет полного доступа к фото: файлы с ошибками не прочитать. Выдайте доступ на экране Settings.",
+                        "Нет полного доступа к фото: файлы с ошибками не прочитать. Выдайте доступ на экране «Настройки».",
                         needsSettings = true
                     )
                     FailedRetryResult.NothingToRetry -> RetryMessage("Файлов с ошибками нет.")

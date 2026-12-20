@@ -49,6 +49,22 @@ internal fun phoneFolderPath(folder: String, folders: Collection<String>): Strin
     return if (relative.isEmpty()) volume else if (samePath) "$volume • $relative" else relative
 }
 
+internal fun phoneFolderShortPath(folder: String, folders: Collection<String>): String {
+    val relative = phoneRelativePath(folder)
+    if (relative.isEmpty()) return phoneFolderPath(folder, folders)
+    val parts = relative.split('/')
+    val others = folders.filter { it != folder }
+    val suffix = (1..parts.size).map { count -> parts.takeLast(count).joinToString("/") }
+        .firstOrNull { candidate -> others.none {
+            val path = phoneRelativePath(it)
+            path == candidate || path.endsWith("/$candidate")
+        } } ?: relative
+    val prefix = if (suffix == relative) "" else "…/"
+    val sameRelative = others.any { phoneRelativePath(it) == relative }
+    val volume = if (sameRelative) phoneVolumeLabel(folder.substringBefore('/'), folders.map { it.substringBefore('/') }) + " • " else ""
+    return volume + prefix + suffix
+}
+
 internal fun phoneFileCount(count: Int): String {
     val noun = when {
         count % 100 in 11..14 -> "файлов"

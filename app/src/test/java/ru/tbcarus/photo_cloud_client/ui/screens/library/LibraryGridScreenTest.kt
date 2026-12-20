@@ -194,7 +194,7 @@ class LibraryGridScreenTest {
     }
 
     private fun toGrid() {
-        if (viewModel.viewMode.value == LibraryViewMode.LIST) selectView("Плитки 3")
+        if (viewModel.viewMode.value == LibraryViewMode.LIST) selectView("Плитки в 3 столбца")
         compose.waitForIdle()
     }
 
@@ -245,7 +245,7 @@ class LibraryGridScreenTest {
 
     @Test
     fun allThreeModesKeepUniformTilesAndContextActions() {
-        listOf("Плитки 2" to 2, "Плитки 3" to 3).forEach { (label, columns) ->
+        listOf("Плитки в 2 столбца" to 2, "Плитки в 3 столбца" to 3).forEach { (label, columns) ->
             selectView(label)
             assertEquals(columns, viewModel.viewMode.value.columns)
             val cameraBounds = tile("Camera").fetchSemanticsNode().boundsInRoot
@@ -649,7 +649,7 @@ class LibraryGridScreenTest {
         selectView("Галерея")
         open("Camera")
         assertEquals(LibraryViewMode.LIST, viewModel.viewMode.value)
-        selectView("Плитки 2")
+        selectView("Плитки в 2 столбца")
         compose.onNodeWithContentDescription("К родительской папке").performClick()
         compose.waitForIdle()
         assertEquals(LibraryViewMode.GALLERY, viewModel.viewMode.value)

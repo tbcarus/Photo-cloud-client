@@ -54,7 +54,7 @@ class ActivityAppearanceTest {
             }
         }
         compose.onNodeWithTag("activity-warnings").assertDoesNotExist()
-        listOf("Камера", "Папки", "Передачи").forEach { compose.onNodeWithTag("activity-$it").assertIsDisplayed() }
+        listOf("Камера", "Подключённые папки", "Передачи").forEach { compose.onNodeWithTag("activity-$it").assertIsDisplayed() }
         screenshot("01-normal")
         val source = BackupSource(1, "fixture", "content://fixture", "Pictures", "Pictures", 1,
             "http://fixture.invalid/", "test", RegistrationState.ACTIVE, null, SourceAccess.AVAILABLE, 1)
@@ -74,7 +74,7 @@ class ActivityAppearanceTest {
             folders.value = folders.value.copy(sources = listOf(source.copy(accessState = SourceAccess.PERMISSION_LOST)))
             jobs.value = listOf(jobs.value.first().copy(status = ManualUploadJob.FAILED))
         }
-        compose.onNodeWithText("Папки: требуется восстановить доступ").performClick()
+        compose.onNodeWithText("Требуется восстановить доступ").performClick()
         compose.runOnIdle { org.junit.Assert.assertEquals("folders", opened) }
         screenshot("03-attention")
         compose.runOnIdle {
@@ -84,7 +84,7 @@ class ActivityAppearanceTest {
                 state = CameraCheckState.AWAITING_DECISION, stage = CameraCheckStage.DONE,
                 serverUrl = "http://fixture.invalid/", accountId = "test", startedAt = 1, deferred = true), CameraCheckCounts(missing = 24)))
         }
-        compose.onNodeWithText("Камера на паузе: требуется решение по проверке копий").performClick()
+        compose.onNodeWithText("Требуется решение по проверке копий").performClick()
         compose.runOnIdle { org.junit.Assert.assertEquals("camera", opened) }
         screenshot("04-q01-decision")
     }

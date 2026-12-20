@@ -23,7 +23,7 @@ fun backupIssueText(issue: BackupIssue, counters: MediaFileCounters, formatTime:
     val since = issue.since?.let { " (с ${formatTime(it)})" }.orEmpty()
     return when (issue.kind) {
         BackupIssueKind.NO_MEDIA_PERMISSION ->
-            "Нет доступа ко всем фотографиям — резервное копирование невозможно. Разрешение предоставляется на экране Settings."
+            "Нет доступа ко всем фотографиям — резервное копирование невозможно. Разрешение предоставляется на экране «Настройки»."
         BackupIssueKind.NOT_SIGNED_IN ->
             "Вход не выполнен: фото готовятся, но не отправляются на сервер. Войдите на экране Login."
         BackupIssueKind.NO_SERVER_ADDRESS ->

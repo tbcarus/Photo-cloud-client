@@ -94,6 +94,10 @@ class TransfersNavigationTest {
             compose.onNodeWithText("Ошибок: 1", substring = true).performClick()
             waitFor(hasText("Ошибка: Исходный файл недоступен"))
             screenshot("05-error-details")
+            compose.onAllNodesWithContentDescription("Действия с файлом").onFirst().performClick()
+            screenshot("05a-error-menu")
+            compose.onNodeWithText("Повторить").assertExists()
+            compose.onNodeWithText("Отменить загрузку").assertExists()
             compose.onNodeWithText("Удалить запись").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Ошибка: Исходный файл недоступен").fetchSemanticsNodes().isEmpty() }
             back()

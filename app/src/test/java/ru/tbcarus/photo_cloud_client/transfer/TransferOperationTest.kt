@@ -25,7 +25,7 @@ class TransferOperationTest {
         val result = operations(listOf(job(1, ManualUploadJob.RUNNING), job(2, ManualUploadJob.FAILED),
             job(3, ManualUploadJob.COMPLETED), job(4, ManualUploadJob.CANCELLED), job(5))) .single()
         assertEquals(ManualUploadCategory.ATTENTION, result.category)
-        assertEquals("Обработка / ожидание продолжения", result.status)
+        assertEquals("В обработке", result.status)
         assertEquals(1, result.saved)
         assertEquals(1, result.failed)
         assertEquals(1, result.cancelled)

@@ -10,19 +10,17 @@ import androidx.compose.runtime.Composable
 fun DisableSourceDialog(folderName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Отключить автоматическую загрузку папки «$folderName»?") },
+        title = { Text("Отключить резервное копирование?") },
         text = {
             Text(
-                "Новые и изменённые файлы больше не будут отправляться на сервер. " +
-                    "Уже сохранённые файлы и предыдущие версии останутся в AutoUploads. " +
-                    "Исходные файлы на телефоне не удаляются."
+                "Папка «$folderName» больше не будет копироваться. Файлы на телефоне и в облаке сохранятся."
             )
         },
         confirmButton = {
             TextButton(onClick = {
                 onDismiss()
                 onConfirm()
-            }) { Text("Отключить") }
+            }) { Text("Отключить", color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )

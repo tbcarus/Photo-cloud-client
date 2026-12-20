@@ -50,7 +50,7 @@ data class TransferOperation(
             cancelled > 0 -> "Завершено частично"
             else -> "Сохранено в облаке"
         }
-        upload?.processing ?: 0 > 0 -> "Обработка / ожидание продолжения"
+        upload?.processing ?: 0 > 0 -> "В обработке"
         category == ManualUploadCategory.ATTENTION -> "Требует внимания"
         else -> "Ожидает загрузки"
     }

@@ -46,11 +46,21 @@ class FolderAppearanceTest {
         var disables = 0
         compose.setContent {
             MaterialTheme(colorScheme = FilesColorScheme) {
-                Scaffold(topBar = { TopAppBar(title = { Text(if (selected == null) "Папки" else "Подробности папки") },
+                Scaffold(topBar = { TopAppBar(title = { Text(if (selected == null) "Подключённые папки" else state.sources.firstOrNull { it.id == selected }?.localName ?: "Папка") },
                     navigationIcon = { IconButton(onClick = { selected = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } }) },
                     bottomBar = { NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        bottomNavItems.forEach { item -> NavigationBarItem(selected = item.route == Routes.Files,
-                            onClick = {}, icon = { Icon(item.icon, null) }, label = { Text(item.label) }) }
+                        bottomNavItems.forEach { item ->
+                            val active = item.route == Routes.Files
+                            NavigationBarItem(selected = active, onClick = {},
+                                icon = { Icon(item.icon, null) },
+                                label = { Text(item.label, fontWeight = if (active) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = androidx.compose.ui.graphics.Color.White,
+                                    selectedTextColor = ru.tbcarus.photo_cloud_client.ui.theme.CloudBlueDark,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = ru.tbcarus.photo_cloud_client.ui.theme.CloudGraphite,
+                                    unselectedTextColor = ru.tbcarus.photo_cloud_client.ui.theme.CloudGraphite))
+                        }
                     } }) { padding -> Box(Modifier.padding(padding)) {
                     key(selected) {
                         if (selected == null) FolderListContent(state, { adds++ }, { selected = it })
@@ -74,17 +84,19 @@ class FolderAppearanceTest {
         assertTrue(problemTop < compose.onNodeWithTag("folder-1").fetchSemanticsNode().boundsInRoot.top)
         screenshot("02-list")
         compose.onNodeWithTag("folder-1").performClick()
-        compose.onNodeWithText("Обнаружено: 1 · Сохранено: 1").assertIsDisplayed()
+        compose.onNodeWithText("Обнаружено: 1").assertIsDisplayed()
+        compose.onNodeWithText("Сохранено: 1").assertIsDisplayed()
+        compose.ui07Screenshot("folder-statistics")
         compose.onNodeWithText("Отчёт.pdf").assertDoesNotExist()
         compose.onNodeWithText("Открыть в облаке").performClick()
         compose.runOnIdle { assertEquals(1, opens) }
         screenshot("03-normal")
-        compose.onNodeWithText("Отключить резервирование").performScrollTo().performClick()
-        compose.onNodeWithText("Исходные файлы на телефоне не удаляются.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Отключить резервное копирование").performScrollTo().performClick()
+        compose.onNodeWithText("Файлы на телефоне и в облаке сохранятся", substring = true).assertIsDisplayed()
         screenshot("05-disable")
         compose.onNodeWithText("Отмена").performClick()
         compose.runOnIdle { assertEquals(0, disables) }
-        compose.onNodeWithText("Отключить резервирование").performClick()
+        compose.onNodeWithText("Отключить резервное копирование").performClick()
         compose.onNodeWithText("Отключить", useUnmergedTree = true).performClick()
         compose.runOnIdle {
             assertEquals(1, disables)
