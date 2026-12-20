@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="600"
+    android:viewportHeight="600">
+    <group android:translateX="2" android:translateY="44">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M 288 278 C 234 306 199 329 167 349 C 210 333 250 314 267 319 L 204 403 C 250 365 277 335 315 317 C 354 299 383 280 398 245 C 408 216 420 184 443 162 L 410 170 C 395 169 388 177 358 207 C 312 170 239 142 167 134 C 241 166 287 220 288 278 Z" />
+    </group>
+</vector>
