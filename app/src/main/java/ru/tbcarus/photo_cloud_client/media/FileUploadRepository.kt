@@ -79,6 +79,8 @@ class FileUploadRepository @Inject constructor(
     /** Есть ли работа для Загрузчика: CHECKSUM_READY с checksum, PENDING_UPLOAD или UPLOADING. */
     suspend fun hasQueuedWork(): Boolean = mediaFileDao.countReadyForUpload() > 0
 
+    suspend fun awaitingPublication(): Boolean = ::resumableUpload.isInitialized && resumableUpload.awaitingPublication("CAMERA")
+
     /**
      * Дождаться окончания идущего прогона upload другого Загрузчика (Q-01.3). На паузе сверки он дошлёт текущий
      * файл и следующий не возьмёт, поэтому ожидание ограничено одним файлом.
@@ -88,7 +90,7 @@ class FileUploadRepository @Inject constructor(
     }
 
     private suspend fun runUpload(folderId: Long, budget: WorkBudget, isPaused: suspend () -> Boolean): UploadOutcome {
-        if (::backupPause.isInitialized && backupPause.isPaused()) return UploadOutcome.Success(UploadResult(0, 0, 0, 0, 0))
+        if (::backupPause.isInitialized && backupPause.isPaused() && !awaitingPublication()) return UploadOutcome.Success(UploadResult(0, 0, 0, 0, 0))
         // Возвращаем зависшие UPLOADING-записи после возможного падения приложения.
         mediaFileDao.resetStatus(
             sourceStatus = MediaFileStatus.UPLOADING,
@@ -119,7 +121,8 @@ class FileUploadRepository @Inject constructor(
                     break
                 }
                 // Пауза ручной сверки: уже отправленный файл завершён, следующий не берётся.
-                if (isPaused() || (::backupPause.isInitialized && backupPause.isPaused())) {
+                if (isPaused() || (::backupPause.isInitialized && backupPause.isPaused() &&
+                        !(::resumableUpload.isInitialized && resumableUpload.awaitingPublication("CAMERA", file.uri)))) {
                     Log.i(TAG, "Camera upload приостановлен ручной сверкой — очередь сохранена")
                     stopped = true
                     break
@@ -200,6 +203,10 @@ class FileUploadRepository @Inject constructor(
                         }
                         ResumableResult.SourceChanged -> {
                             if (mediaFileDao.resetChangedSource(file.uri, file.checksum, file.size, file.lastModified) > 0) rehashQueued++
+                        }
+                        is ResumableResult.Waiting -> {
+                            mediaFileDao.updateStatusIfUnchanged(file, MediaFileStatus.UPLOADING, MediaFileStatus.PENDING_UPLOAD)
+                            return UploadOutcome.Success(UploadResult(attempted, succeeded, failed, 0, rehashQueued, outcome.delayMs))
                         }
                         ResumableResult.Progress -> {
                             mediaFileDao.updateStatusIfUnchanged(file, MediaFileStatus.UPLOADING, MediaFileStatus.PENDING_UPLOAD)

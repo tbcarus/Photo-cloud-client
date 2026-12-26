@@ -49,6 +49,40 @@ data class ManualUploadJob(
 
 @Dao
 interface ManualUploadDao {
+    @Query("SELECT * FROM manual_upload_jobs WHERE sessionRequestId = :requestId LIMIT 1")
+    suspend fun bySession(requestId: String): ManualUploadJob?
+
+    @Query("DELETE FROM upload_sessions WHERE clientRequestId = :requestId")
+    suspend fun deleteSession(requestId: String)
+
+    @Query("UPDATE manual_upload_jobs SET status = 'COMPLETED', confirmedOffset = size, error = NULL WHERE id = :id AND sessionRequestId = :requestId AND status != 'CANCELLED' AND size IS NOT NULL")
+    suspend fun completeSessionJob(id: String, requestId: String): Int
+
+    /** Квитанция и удаление протокола фиксируются вместе; повтор не меняет терминальный итог. */
+    @Transaction
+    suspend fun finishSession(id: String, requestId: String, completed: Boolean): Boolean {
+        val job = get(id) ?: run { deleteSession(requestId); return true }
+        if (job.sessionRequestId != requestId) return false
+        if (job.status == ManualUploadJob.CANCELLED && completed) return false
+        if (job.status == ManualUploadJob.COMPLETED && !completed) return false
+        if (completed) {
+            if (completeSessionJob(id, requestId) == 0) return false
+        } else if (job.status !in setOf(ManualUploadJob.RETRY_PENDING, ManualUploadJob.FAILED))
+            setStatus(id, ManualUploadJob.CANCELLED)
+        deleteSession(requestId)
+        return true
+    }
+
+    /** UUID следующего create записывается атомарно с удалением подтверждённо истёкшей сессии. */
+    @Transaction
+    suspend fun restartExpired(id: String, requestId: String, nextId: String): Boolean {
+        val job = get(id) ?: return false
+        if (job.sessionRequestId != requestId || job.status != ManualUploadJob.RUNNING) return false
+        if (setSessionRequestId(id, nextId) == 0) return false
+        deleteSession(requestId)
+        return true
+    }
+
     @Query("SELECT uri FROM manual_upload_jobs")
     suspend fun allUris(): List<String>
 

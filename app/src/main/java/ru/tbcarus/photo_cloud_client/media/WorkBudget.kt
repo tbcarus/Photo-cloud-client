@@ -24,6 +24,8 @@ class WorkBudget(
 
     fun isExhausted(): Boolean = clock.nowMs() - startedAtMs >= durationMs
 
+    fun remainingMs(): Long = (durationMs - (clock.nowMs() - startedAtMs)).coerceAtLeast(0)
+
     companion object {
         /** Без ограничения — для вызовов вне Worker. */
         val UNLIMITED = WorkBudget(SyncClock { 0L }, Long.MAX_VALUE)

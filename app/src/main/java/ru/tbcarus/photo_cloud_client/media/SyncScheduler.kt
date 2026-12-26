@@ -153,6 +153,9 @@ class SyncScheduler @Inject constructor(
     fun continueUpload(): Operation =
         workManager.enqueueUniqueWork(UPLOAD_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, uploadRequest())
 
+    suspend fun deferUpload(delayMs: Long) = UploadContinuation.enqueue(workManager, UPLOAD_WORK_NAME,
+        uploadRequest(delayMs = delayMs))
+
     /**
      * «Повторить» серверную стадию ручной сверки (Q-01.1): прогон Загрузчика без накопленного backoff.
      *
@@ -175,7 +178,8 @@ class SyncScheduler @Inject constructor(
     fun continueUploadNow(): Operation =
         workManager.enqueueUniqueWork(UPLOAD_RETRY_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, uploadRequest(manualRetry = true))
 
-    private fun uploadRequest(manualRetry: Boolean = false) = OneTimeWorkRequestBuilder<UploadWorker>()
+    private fun uploadRequest(manualRetry: Boolean = false, delayMs: Long = 0) = OneTimeWorkRequestBuilder<UploadWorker>()
+        .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
         .setConstraints(
             Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)

@@ -62,6 +62,9 @@ open class FolderBackupScheduler @Inject constructor(
     open fun continueRun(): Operation =
         workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request(fullScan = false))
 
+    open suspend fun deferRun(delayMs: Long) = ru.tbcarus.photo_cloud_client.media.UploadContinuation.enqueue(
+        workManager, WORK_NAME, request(fullScan = false, delayMs = delayMs))
+
     open fun enqueuePeriodic() {
         val request = PeriodicWorkRequestBuilder<FolderBackupWorker>(PERIODIC_INTERVAL_MINUTES, TimeUnit.MINUTES)
             .setConstraints(network)
@@ -74,7 +77,8 @@ open class FolderBackupScheduler @Inject constructor(
         workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
     }
 
-    private fun request(fullScan: Boolean) = OneTimeWorkRequestBuilder<FolderBackupWorker>()
+    private fun request(fullScan: Boolean, delayMs: Long = 0) = OneTimeWorkRequestBuilder<FolderBackupWorker>()
+        .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
         .setConstraints(network)
         .setInputData(workDataOf(FolderBackupWorker.KEY_FULL_SCAN to fullScan))
         .addTag(ONE_TIME_TAG)

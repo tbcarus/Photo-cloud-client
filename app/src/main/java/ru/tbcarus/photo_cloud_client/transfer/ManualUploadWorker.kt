@@ -32,8 +32,15 @@ class ManualUploadWorker @AssistedInject constructor(
     private suspend fun doWorkActive(): Result = try {
         val budget = WorkBudget(clock)
         val pendingFolders = folders.run(budget)
-        val pendingFiles = queue.run(budget)
-        if (pendingFolders || pendingFiles) Result.retry() else Result.success()
+        val files = queue.runDetailed(budget)
+        when {
+            pendingFolders || files == ManualQueueRun.Retry -> Result.retry()
+            files is ManualQueueRun.Continue -> {
+                queue.continueRun(files.delayMs)
+                Result.success()
+            }
+            else -> Result.success()
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

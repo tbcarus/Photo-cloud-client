@@ -108,7 +108,8 @@ class UploadWorker @AssistedInject constructor(
             return Result.success(workDataOf(STOP_REASON_KEY to STOP_REASON_NO_SESSION))
         }
 
-        if (::backupPause.isInitialized && backupPause.isPaused() && !cameraCheck.awaitsServer()) return Result.success()
+        if (::backupPause.isInitialized && backupPause.isPaused() && !cameraCheck.awaitsServer() &&
+            !fileUploadRepository.awaitingPublication()) return Result.success()
 
         // Пауза ручной сверки без её серверной стадии: Server не нужен, очередь ждёт решения пользователя.
         val serverCheck = cameraCheck.awaitsServer()
@@ -183,7 +184,8 @@ class UploadWorker @AssistedInject constructor(
             }
         }
         // Сверка ждёт решения (или запущена во время прогона): обычные стадии не выполняются.
-        if (cameraCheck.isUploadPaused() || (::backupPause.isInitialized && backupPause.isPaused())) return Result.success()
+        if (cameraCheck.isUploadPaused() || (::backupPause.isInitialized && backupPause.isPaused() &&
+                !fileUploadRepository.awaitingPublication())) return Result.success()
 
         // Pre-check: CHECKSUM_READY → SYNCED (existing) или PENDING_UPLOAD (missing).
         val precheck = when (val outcome = checksumPrecheckRepository.runCameraPrecheck(cameraFolderId, budget, { cameraCheck.isUploadPaused() || (::backupPause.isInitialized && backupPause.isPaused()) })) {
@@ -223,7 +225,7 @@ class UploadWorker @AssistedInject constructor(
         // Время отправки фиксируется один раз за прогон: existing pre-check — не передача файла.
         filesUploaded = (upload?.succeeded ?: 0) > 0
 
-        if (::backupPause.isInitialized && backupPause.isPaused()) {
+        if (::backupPause.isInitialized && backupPause.isPaused() && upload?.waitingMs == null) {
             syncStatusStore.recordUploaderRun(problem = if (retryNeeded) SyncStatus.RETRY_SCHEDULED else null, filesUploaded = filesUploaded)
             return Result.success()
         }
@@ -234,12 +236,18 @@ class UploadWorker @AssistedInject constructor(
             return retryWith(SyncStatus.RETRY_SCHEDULED)
         }
 
+        upload?.waitingMs?.let {
+            syncScheduler.deferUpload(it)
+            syncStatusStore.recordUploaderRun(problem = null, filesUploaded = filesUploaded)
+            return Result.success(buildOutput(precheck, upload))
+        }
+
         // Очередь осталась (бюджет исчерпан или Поставщик добавил строки) — следующий прогон продолжит её
-        // по состоянию Room. Без прогресса продолжение не ставится: остаток подхватят сигналы и periodic.
+        // по состоянию Room, в том числе если бюджет закончился до первой отправки.
         // Регистрация подтверждается записью в базу WorkManager до возврата success; её сбой — ошибка прогона (retry).
         val progress = precheck.existing + precheck.pendingUpload + (upload?.attempted ?: 0)
-        if (progress > 0 && fileUploadRepository.hasQueuedWork()) {
-            syncScheduler.continueUpload().await()
+        if ((progress > 0 || budget.isExhausted()) && fileUploadRepository.hasQueuedWork()) {
+            syncScheduler.deferUpload(0)
             Log.i(TAG, "Очередь Загрузчика не исчерпана — зарегистрировано продолжение")
         }
         // Успех прогона снимает проблему Загрузчика, но не означает пустой очереди: её показывают счётчики Room.

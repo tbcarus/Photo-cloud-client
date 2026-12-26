@@ -132,6 +132,7 @@ class FakeLibraryServer : Dispatcher() {
     val uploads = CopyOnWriteArrayList<String>()
     val sessionPatches = CopyOnWriteArrayList<Long>()
     val sessionCreates = CopyOnWriteArrayList<String>()
+    val finalizingNames = mutableSetOf<String>()
     private class Session(val id: String, val folderId: Long, val name: String, val size: Long, val checksum: String,
                           val source: String) {
         val bytes = ByteArrayOutputStream()
@@ -379,9 +380,10 @@ class FakeLibraryServer : Dispatcher() {
 
     private fun sessionJson(session: Session) = JSONObject()
         .put("id", session.id).put("confirmedOffset", session.bytes.size()).put("maxChunkSizeBytes", 8 * 1024 * 1024)
-        .put("state", if (session.error != null) "FAILED" else if (session.result == null) "UPLOADING" else "COMPLETED")
+        .put("state", if (session.error != null) "FAILED" else if (session.result == null) "UPLOADING"
+            else if (session.name in finalizingNames) "FINALIZING" else "COMPLETED")
         .put("error", session.error ?: JSONObject.NULL)
-        .put("result", session.result?.let(::fileJson) ?: JSONObject.NULL)
+        .put("result", if (session.name in finalizingNames) JSONObject.NULL else session.result?.let(::fileJson) ?: JSONObject.NULL)
 
     /** UUID активного источника, к дереву которого относится папка; "" — папка вне активного дерева. */
     private fun activeSourceOf(folderId: Long): String {

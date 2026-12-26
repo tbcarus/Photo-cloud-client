@@ -51,7 +51,7 @@ class FolderBackupWorker @AssistedInject constructor(
 
     private suspend fun doWorkActive(): Result {
         // Бюджет отсчитывается от начала прогона, проверка Server и обход тоже его расходуют.
-        if (::backupPause.isInitialized && backupPause.isPaused()) return Result.success()
+        if (::backupPause.isInitialized && backupPause.isPaused() && !engine.awaitingPublication()) return Result.success()
         val budget = WorkBudget(clock)
         return try {
             if (::automaticBackupNetwork.isInitialized && automaticBackupNetwork.current() == null) {
@@ -60,11 +60,15 @@ class FolderBackupWorker @AssistedInject constructor(
             val run = engine.run(budget, inputData.getBoolean(KEY_FULL_SCAN, true))
                 ?: return Result.success(workDataOf(KEY_RESULT to "busy"))
             when {
-                ::backupPause.isInitialized && backupPause.isPaused() -> Result.success()
+                ::backupPause.isInitialized && backupPause.isPaused() && run.waitingMs == null -> Result.success()
                 // Временная ошибка Server или сети: повтор WorkManager с backoff, продолжение не регистрируется.
                 run.retry -> Result.retry()
-                run.progress && run.remaining -> {
-                    scheduler.continueRun().await()
+                run.waitingMs != null -> {
+                    scheduler.deferRun(run.waitingMs)
+                    Result.success(workDataOf(KEY_RESULT to "waiting"))
+                }
+                (run.progress || budget.isExhausted()) && run.remaining -> {
+                    scheduler.deferRun(0)
                     Result.success(workDataOf(KEY_RESULT to "continued"))
                 }
                 // Без прогресса продолжения нет: бесконечной цепочки не будет, остаток ждёт periodic или события.

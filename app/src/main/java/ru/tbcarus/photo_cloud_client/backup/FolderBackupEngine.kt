@@ -29,7 +29,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Итог прогона: был ли прогресс, осталась ли работа и нужен ли повтор с backoff. */
-data class FolderBackupRun(val progress: Boolean, val remaining: Boolean, val retry: Boolean)
+data class FolderBackupRun(val progress: Boolean, val remaining: Boolean, val retry: Boolean, val waitingMs: Long? = null)
 
 /**
  * Автоматическое резервирование новых файлов и папок активных источников (этап 5.3).
@@ -77,7 +77,7 @@ open class FolderBackupEngine @Inject constructor(
         const val DESTINATION_UNAVAILABLE = "DESTINATION_UNAVAILABLE: назначение занято; сверка при следующем обходе"
     }
 
-    private enum class Turn { PROGRESS, IDLE, STOP, RETRY, ACCOUNT_CHANGED }
+    private enum class Turn { PROGRESS, IDLE, STOP, RETRY, WAITING, ACCOUNT_CHANGED }
 
     /** Где прежняя версия на Server: под архивным именем, ещё под исходным, нет или не та; UNKNOWN — нет ответа. */
     private enum class ArchiveState { DONE, ORIGINAL, MISSING, MISMATCH, UNKNOWN }
@@ -93,6 +93,8 @@ open class FolderBackupEngine @Inject constructor(
 
     // Один прогон одновременно: разовый и periodic не обрабатывают одно дерево параллельно.
     private val mutex = Mutex()
+    private var waitingMs: Long? = null
+    open suspend fun awaitingPublication(): Boolean = ::resumableUpload.isInitialized && resumableUpload.awaitingPublication("SAF")
     @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var resumableUpload: ResumableUpload
 
@@ -107,7 +109,8 @@ open class FolderBackupEngine @Inject constructor(
     }
 
     private suspend fun runLocked(budget: WorkBudget, fullScan: Boolean): FolderBackupRun {
-        if (::backupPause.isInitialized && backupPause.isPaused()) return FolderBackupRun(false, true, false)
+        waitingMs = null
+        if (::backupPause.isInitialized && backupPause.isPaused() && !awaitingPublication()) return FolderBackupRun(false, true, false)
         // Multipart после прерывания начинается заново; resumable восстанавливает подтверждённый offset из Room и Server.
         tree.resetUploading()
         val account = accounts.current() ?: return FolderBackupRun(progress = false, remaining = false, retry = false)
@@ -132,6 +135,7 @@ open class FolderBackupEngine @Inject constructor(
                     }
                     Turn.IDLE -> Unit
                     Turn.STOP -> runs.remove(run)
+                    Turn.WAITING -> runs.remove(run)
                     Turn.RETRY -> return FolderBackupRun(progress, remaining = true, retry = true)
                     // Работа другого аккаунта начнётся его собственным запуском.
                     Turn.ACCOUNT_CHANGED -> return FolderBackupRun(progress, remaining = false, retry = false)
@@ -139,15 +143,21 @@ open class FolderBackupEngine @Inject constructor(
             }
             if (!turnProgress) break
         }
-        val remaining = runs.any { hasWork(it) }
-        return FolderBackupRun(progress, remaining, retry = false)
+        val ready = runs.any { hasWork(it) }
+        val remaining = waitingMs != null || ready
+        return FolderBackupRun(progress, remaining, retry = false,
+            waitingMs = if (ready && budget.isExhausted()) 0 else waitingMs)
     }
 
     private suspend fun hasWork(run: SourceRun): Boolean =
         tree.countFolderWork(run.source.id, run.generation) > 0 || tree.countToProcess(run.source.id) > 0
 
     private suspend fun turn(run: SourceRun, account: BackupAccount, fullScan: Boolean, budget: WorkBudget): Turn {
-        if (::backupPause.isInitialized && backupPause.isPaused()) return Turn.STOP
+        if (::backupPause.isInitialized && backupPause.isPaused()) {
+            val file = tree.filesToProcess(run.source.id, 1).firstOrNull() ?: return Turn.STOP
+            if (!::resumableUpload.isInitialized || !resumableUpload.awaitingPublication("SAF", file.id.toString())) return Turn.STOP
+            return processFile(run, account, file, budget)
+        }
         // Отключение во время прогона уже записано в Room: новый ход не начинается. Запись внутри хода отклонит Server.
         if (sources.get(run.source.id)?.registrationState != RegistrationState.ACTIVE) return Turn.STOP
         // Перед первой записью прогона: корень по-прежнему активный источник с этим UUID.
@@ -461,7 +471,8 @@ open class FolderBackupEngine @Inject constructor(
         // Прошлое прочитанное содержимое этого пути: после потерянного ответа upload оно опознаёт свою копию.
         val prior = file.checksum
         val hashed = working.copy(checksum = read.sha256)
-        if (::backupPause.isInitialized && backupPause.isPaused()) return back(hashed, Turn.STOP)
+        if (::backupPause.isInitialized && backupPause.isPaused() &&
+            !(::resumableUpload.isInitialized && resumableUpload.awaitingPublication("SAF", file.id.toString()))) return back(hashed, Turn.STOP)
 
         if (hashed.serverFileId != null && hashed.syncedChecksum != null) {
             if (hashed.syncedChecksum.equals(read.sha256, ignoreCase = true)) return finish(hashed, BackupFileStatus.SYNCED, null)
@@ -488,7 +499,11 @@ open class FolderBackupEngine @Inject constructor(
                 ResumableResult.Progress -> {
                     tree.updateFile(current.copy(status = if (current.status == BackupFileStatus.UPLOADING)
                         BackupFileStatus.PENDING else current.status))
-                    if (budget.isExhausted()) Turn.PROGRESS else Turn.RETRY
+                    Turn.PROGRESS
+                }
+                is ResumableResult.Waiting -> {
+                    waitingMs = minOf(waitingMs ?: result.delayMs, result.delayMs)
+                    back(current, Turn.WAITING)
                 }
                 ResumableResult.Retry -> back(current, Turn.RETRY)
                 ResumableResult.SourceChanged -> back(current, Turn.RETRY)

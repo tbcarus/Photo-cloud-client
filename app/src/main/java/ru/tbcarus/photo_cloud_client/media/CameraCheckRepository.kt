@@ -248,6 +248,10 @@ class CameraCheckRepository @Inject constructor(
         db.withTransaction {
             val check = dao.get()
             if (check?.runId != runId || check.stage != CameraCheckStage.SCAN || !check.isActive) return@withTransaction
+            if (!context.hasMediaReadPermission() || !context.hasVideoReadPermission()) {
+                dao.setActiveState(runId, CameraCheckState.ERROR, CameraCheckError.NO_MEDIA_PERMISSION)
+                return@withTransaction
+            }
             if (!complete) {
                 dao.setActiveState(runId, CameraCheckState.ERROR, CameraCheckError.SCAN_INCOMPLETE)
                 return@withTransaction

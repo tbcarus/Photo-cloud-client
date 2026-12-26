@@ -249,7 +249,30 @@ class UploadWorkerQueueTest {
     private fun image(id: Long, content: String) =
         FakeMediaStore.Image(id = id, bytes = content.toByteArray(), dateModifiedSec = 1_700_000_000L + id)
 
-    private suspend fun runUploader(): ListenableWorker.Result {
+    @Test fun finalizingKeepsFifoAndSchedulesDelayedWork() = runBlocking {
+        grantFullAccess()
+        val first = media.add(image(1, "one"))
+        val second = media.add(image(2, "two"))
+        dao.insert(row(first, MediaFileStatus.PENDING_UPLOAD, checksum = sha256(first.bytes)).copy(size = SyncConfig.MULTIPART_MAX_BYTES + 1))
+        dao.insert(row(second, MediaFileStatus.PENDING_UPLOAD, checksum = sha256(second.bytes)).copy(size = SyncConfig.MULTIPART_MAX_BYTES + 1))
+        val resumable = mock(ResumableUpload::class.java) { invocation ->
+            if (invocation.method.name == "camera") ResumableResult.Waiting(15_000)
+            else org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
+        }
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(context,
+            androidx.work.Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).build())
+        assertTrue(runUploader(resumable) is ListenableWorker.Result.Success)
+        val work = androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncScheduler.UPLOAD_WORK_NAME).get().single()
+        assertEquals(15_000L, work.initialDelayMillis)
+        assertEquals(0, work.runAttemptCount)
+        assertEquals(MediaFileStatus.PENDING_UPLOAD, dao.single(first.id).status)
+        assertEquals(MediaFileStatus.PENDING_UPLOAD, dao.single(second.id).status)
+        val calls = org.mockito.Mockito.mockingDetails(resumable).invocations.filter { it.method.name == "camera" }
+        assertEquals(1, calls.size)
+        assertEquals(first.uri.toString(), (calls.single().arguments[0] as MediaFile).uri)
+    }
+
+    private suspend fun runUploader(resumable: ResumableUpload? = null): ListenableWorker.Result {
         val baseUrlProvider = BaseUrlProvider(serverPreferences)
         val client = OkHttpClient()
         val apiServiceFactory = ApiServiceFactory(baseUrlProvider, client, client, client)
@@ -264,7 +287,9 @@ class UploadWorkerQueueTest {
                 workerParameters,
                 folderRepository,
                 ChecksumPrecheckRepository(dao, apiServiceFactory),
-                FileUploadRepository(dao, apiServiceFactory, MediaStreamOpener(appContext)),
+                FileUploadRepository(dao, apiServiceFactory, MediaStreamOpener(appContext)).apply {
+                    if (resumable != null) resumableUpload = resumable
+                },
                 ServerRepository(apiServiceFactory),
                 baseUrlProvider,
                 syncStatusStore,

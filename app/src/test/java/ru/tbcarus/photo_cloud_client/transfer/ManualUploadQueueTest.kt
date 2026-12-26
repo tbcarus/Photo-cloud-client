@@ -34,12 +34,156 @@ import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
+@org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 class ManualUploadQueueTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val account = BackupAccount("http://server/", "alice")
 
+    @Test fun largeFilesKeepFifoAcrossWaitingAndRoomReopen() = runBlocking {
+        val name = "fifo-${UUID.randomUUID().toString().take(8)}.db"
+        var db = AppDatabase.build(context, name)
+        try {
+            val checksum = "a".repeat(64)
+            val size = SyncConfig.MULTIPART_MAX_BYTES + 1
+            val calls = mutableListOf<String>()
+            var waiting = true
+            val docs = object : LocalDocuments(context) {
+                override fun hasPersistedRead(uri: Uri) = true
+                override fun describe(uri: Uri) = LocalFile(uri, uri.lastPathSegment, size, "video/mp4")
+                override fun lastModified(uri: Uri): Long? = 1
+            }
+            val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
+                override suspend fun current() = account
+                override fun observe(): Flow<BackupAccount?> = flowOf(account)
+            }
+            val resumable = Mockito.mock(ResumableUpload::class.java) { invocation ->
+                when (invocation.method.name) {
+                    "cleanupManual" -> true
+                    "manual" -> {
+                        val job = invocation.arguments[0] as ManualUploadJob
+                        calls += job.id
+                        if (waiting) ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(15_000)
+                        else ru.tbcarus.photo_cloud_client.media.ResumableResult.Complete(FileItemDto(id = 1, checksum = checksum))
+                    }
+                    else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
+                }
+            }
+            val remote = object : TransferRemote(Mockito.mock(ApiServiceFactory::class.java)) {
+                override suspend fun children(folderId: Long): RemoteResult<List<FolderDto>> = RemoteResult.Success(emptyList())
+                override suspend fun files(folderId: Long, page: Int): RemoteResult<FilePageDto> = RemoteResult.Success(FilePageDto())
+            }
+            fun queue() = ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote, resumable, Mockito.mock(ManualUploadScheduler::class.java))
+            val jobs = (1..2).map { n -> ManualUploadJob("job$n", account.serverUrl, account.accountId,
+                "content://test/$n.mp4", "$n.mp4", size, "video/mp4", 1, 7, false, checksum = checksum,
+                createdAt = n.toLong(), operationId = "pair") }
+            db.manualUploadDao().insert(jobs)
+            assertEquals(ManualQueueRun.Continue(15_000), queue().runDetailed(WorkBudget.UNLIMITED))
+            assertEquals(listOf("job1"), calls)
+            val requestId = db.manualUploadDao().get("job1")!!.sessionRequestId
+            db.close()
+            db = AppDatabase.build(context, name)
+            assertEquals(requestId, db.manualUploadDao().get("job1")!!.sessionRequestId)
+            assertEquals(ManualUploadJob.QUEUED, db.manualUploadDao().get("job2")!!.status)
+            waiting = false
+            assertEquals(ManualQueueRun.Done, queue().runDetailed(WorkBudget.UNLIMITED))
+            assertEquals(listOf("job1", "job1", "job2"), calls)
+            assertTrue(jobs.all { db.manualUploadDao().get(it.id)!!.status == ManualUploadJob.COMPLETED })
+            assertTrue(jobs.all { db.manualUploadDao().get(it.id)!!.confirmedOffset == size })
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
+    @Test fun cancellationNetworkFailureAfterProgressStillRequiresBackoff() = runBlocking {
+        val name = "cancel-${UUID.randomUUID().toString().take(8)}.db"
+        val db = AppDatabase.build(context, name)
+        try {
+            val job = ManualUploadJob("job", account.serverUrl, account.accountId,
+                "content://test/large.mp4", "large.mp4", SyncConfig.MULTIPART_MAX_BYTES + 1,
+                "video/mp4", 1, 7, false, checksum = "a".repeat(64),
+                status = ManualUploadJob.RUNNING, sessionRequestId = "request", operationId = "op")
+            db.manualUploadDao().insert(listOf(job))
+            val docs = object : LocalDocuments(context) {
+                override fun hasPersistedRead(uri: Uri) = true
+                override fun describe(uri: Uri) = LocalFile(uri, job.name, job.size, job.mimeType)
+                override fun lastModified(uri: Uri): Long? = 1
+            }
+            val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
+                override suspend fun current() = account
+                override fun observe(): Flow<BackupAccount?> = flowOf(account)
+            }
+            var cancels = 0
+            val resumable = Mockito.mock(ResumableUpload::class.java) { invocation ->
+                when (invocation.method.name) {
+                    "cleanupManual" -> true
+                    "manual" -> {
+                        runBlocking { db.manualUploadDao().requestCancel(job.id) }
+                        ru.tbcarus.photo_cloud_client.media.ResumableResult.Progress
+                    }
+                    "cancelManual" -> { cancels++; ru.tbcarus.photo_cloud_client.media.ResumableResult.Retry }
+                    else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
+                }
+            }
+            val queue = ManualUploadQueue(db.manualUploadDao(), accounts, docs,
+                Mockito.mock(TransferRemote::class.java), resumable, Mockito.mock(ManualUploadScheduler::class.java))
+            assertEquals(ManualQueueRun.Retry, queue.runDetailed(WorkBudget.UNLIMITED))
+            assertEquals(1, cancels)
+            assertEquals(ManualUploadJob.CANCEL_PENDING, db.manualUploadDao().get(job.id)!!.status)
+            assertEquals("request", db.manualUploadDao().get(job.id)!!.sessionRequestId)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
+    @Test fun batchesOf20And41FinishWithoutErrorRetries() = runBlocking {
+        for (count in listOf(20, 41)) {
+            val name = "batch-${UUID.randomUUID().toString().take(8)}.db"
+            val db = AppDatabase.build(context, name)
+            try {
+                val sent = mutableListOf<String>()
+                val checksum = "a".repeat(64)
+                val docs = object : LocalDocuments(context) {
+                    override fun hasPersistedRead(uri: Uri) = true
+                    override fun describe(uri: Uri) = LocalFile(uri, uri.lastPathSegment, 3, "image/jpeg")
+                    override fun lastModified(uri: Uri): Long? = 1
+                    override fun open(uri: Uri): InputStream = ByteArrayInputStream(byteArrayOf(1, 2, 3))
+                }
+                val remote = object : TransferRemote(Mockito.mock(ApiServiceFactory::class.java)) {
+                    override suspend fun children(folderId: Long): RemoteResult<List<FolderDto>> = RemoteResult.Success(emptyList())
+                    override suspend fun files(folderId: Long, page: Int): RemoteResult<FilePageDto> = RemoteResult.Success(FilePageDto())
+                    override suspend fun upload(folderId: Long, name: String, body: RequestBody): RemoteResult<FileItemDto> {
+                        sent += name
+                        return RemoteResult.Success(FileItemDto(id = sent.size.toLong(), checksum = checksum))
+                    }
+                }
+                val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
+                    override suspend fun current() = account
+                    override fun observe(): Flow<BackupAccount?> = flowOf(account)
+                }
+                val resumable = Mockito.mock(ResumableUpload::class.java)
+                Mockito.`when`(resumable.cleanupManual(account, WorkBudget.UNLIMITED)).thenReturn(true)
+                val queue = ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote, resumable, Mockito.mock(ManualUploadScheduler::class.java))
+                val jobs = (1..count).map { n -> ManualUploadJob("job$n", account.serverUrl, account.accountId,
+                    "content://test/$n.jpg", "$n.jpg", 3, "image/jpeg", 1, 7, false, checksum = checksum,
+                    createdAt = n.toLong(), operationId = "batch") }
+                db.manualUploadDao().insert(jobs)
+                val exhausted = WorkBudget(ru.tbcarus.photo_cloud_client.media.SyncClock { 0 }, 0)
+                Mockito.`when`(resumable.cleanupManual(account, exhausted)).thenReturn(true)
+                assertEquals(ManualQueueRun.Continue(), queue.runDetailed(exhausted))
+                assertTrue(sent.isEmpty())
+                assertEquals(if (count == 20) ManualQueueRun.Done else ManualQueueRun.Continue(), queue.runDetailed(WorkBudget.UNLIMITED))
+                assertEquals(20, sent.size)
+                if (count == 41) {
+                    assertEquals(ManualQueueRun.Continue(), queue.runDetailed(WorkBudget.UNLIMITED))
+                    assertEquals(40, sent.size)
+                    assertEquals(ManualQueueRun.Done, queue.runDetailed(WorkBudget.UNLIMITED))
+                }
+                assertEquals(jobs.map { it.name }, sent)
+                assertTrue(jobs.all { db.manualUploadDao().get(it.id)!!.status == ManualUploadJob.COMPLETED })
+                assertEquals(ManualQueueRun.Done, queue.runDetailed(WorkBudget.UNLIMITED))
+                assertEquals(count, sent.size)
+            } finally { db.close(); context.deleteDatabase(name) }
+        }
+    }
+
     @Test fun mediaStoreJobSurvivesReopeningDatabaseAndReportsRevokedAccess() = runBlocking {
-        val name = "manual-media-${UUID.randomUUID()}.db"
+        val name = "manual-media-${UUID.randomUUID().toString().take(8)}.db"
         var db = AppDatabase.build(context, name)
         try {
             var readable = true
@@ -71,7 +215,7 @@ class ManualUploadQueueTest {
     }
 
     @Test fun filesAreSentInRoomOrderAndOnlyOnce() = runBlocking {
-        val name = "manual-queue-${UUID.randomUUID()}.db"
+        val name = "manual-queue-${UUID.randomUUID().toString().take(8)}.db"
         val db = AppDatabase.build(context, name)
         try {
             val data = mapOf("content://test/1" to "one", "content://test/2" to "two")
@@ -119,7 +263,7 @@ class ManualUploadQueueTest {
     }
 
     @Test fun sessionStopPreservesLibraryJobsAndResumeDoesNotResendPublishedFile() = runBlocking {
-        val dbName = "manual-logout-${UUID.randomUUID()}.db"
+        val dbName = "manual-logout-${UUID.randomUUID().toString().take(8)}.db"
         val db = AppDatabase.build(context, dbName)
         try {
             val control = TransferControl()
@@ -169,7 +313,7 @@ class ManualUploadQueueTest {
     }
 
     @Test fun unknownAndTooLargeFilesFailWithoutOpeningSource() = runBlocking {
-        val name = "manual-sizes-${UUID.randomUUID()}.db"
+        val name = "manual-sizes-${UUID.randomUUID().toString().take(8)}.db"
         val db = AppDatabase.build(context, name)
         try {
             val accounts = object : BackupAccountProvider(Mockito.mock(BaseUrlProvider::class.java), Mockito.mock(TokenStorage::class.java)) {
@@ -194,7 +338,7 @@ class ManualUploadQueueTest {
     }
 
     @Test fun lostMultipartResponseIsReconciledByFolderNameWithoutSecondPost() = runBlocking {
-        val name = "manual-uncertain-${UUID.randomUUID()}.db"
+        val name = "manual-uncertain-${UUID.randomUUID().toString().take(8)}.db"
         val db = AppDatabase.build(context, name)
         try {
             val uri = Uri.parse("content://test/lost")
@@ -230,7 +374,7 @@ class ManualUploadQueueTest {
             val job = ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
                 uri.toString(), "small.jpg", bytes.size.toLong(), "image/jpeg", null, 7, false, operationId = java.util.UUID.randomUUID().toString())
             db.manualUploadDao().insert(listOf(job))
-            assertTrue(queue.run(WorkBudget.UNLIMITED))
+            assertEquals(ManualQueueRun.Retry, queue.runDetailed(WorkBudget.UNLIMITED))
             assertEquals(ManualUploadJob.UNCERTAIN, db.manualUploadDao().get(job.id)?.status)
             assertFalse(queue.run(WorkBudget.UNLIMITED))
             assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get(job.id)?.status)
@@ -242,7 +386,7 @@ class ManualUploadQueueTest {
     }
 
     @Test fun persistedUriIsReleasedOnlyAfterLastTerminalJobIsDismissed() = runBlocking {
-        val name = "manual-release-${UUID.randomUUID()}.db"
+        val name = "manual-release-${UUID.randomUUID().toString().take(8)}.db"
         val db = AppDatabase.build(context, name)
         try {
             val uri = Uri.parse("content://test/shared")

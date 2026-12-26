@@ -32,7 +32,7 @@ class AppDatabaseSchemaTest {
         createExportedSchema()
         val db = AppDatabase.build(context, name)
         try {
-            assertEquals(17, db.openHelper.writableDatabase.version)
+            assertEquals(19, db.openHelper.writableDatabase.version)
         } finally {
             db.close()
         }
@@ -56,8 +56,42 @@ class AppDatabaseSchemaTest {
         }
     }
 
-    private fun createExportedSchema() {
-        val schema = JSONObject(File("schemas/ru.tbcarus.photo_cloud_client.core.db.AppDatabase/17.json").readText())
+    @Test fun version17MigratesWithoutLosingSession() = kotlinx.coroutines.runBlocking {
+        createExportedSchema(17)
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("INSERT INTO upload_sessions (clientRequestId,serverUrl,accountId,sourceKind,sourceId,uri,folderId,originalFilename,size,lastModified,originalMode,checksum,confirmedOffset,cancelPending,collection) VALUES ('old','server','user','MANUAL','job','uri',7,'file',100,1,0,'hash',80,0,'IMAGE')")
+        }
+        val db = AppDatabase.build(context, name)
+        try {
+            val saved = db.uploadSessionDao().get("old")!!
+            assertEquals(80L, saved.confirmedOffset)
+            assertEquals(0L, saved.nextPollAt)
+            db.uploadSessionDao().deferPoll("old", 15_000)
+            assertEquals(15_000L, db.uploadSessionDao().get("old")!!.nextPollAt)
+        } finally { db.close() }
+    }
+
+    @Test fun version18PreservesDeadlineAndAdaptiveScheduleSurvivesReopen() = kotlinx.coroutines.runBlocking {
+        createExportedSchema(18)
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("INSERT INTO upload_sessions (clientRequestId,serverUrl,accountId,sourceKind,sourceId,uri,folderId,originalFilename,size,lastModified,originalMode,checksum,confirmedOffset,cancelPending,collection,nextPollAt) VALUES ('old','server','user','MANUAL','job','uri',7,'file',100,1,0,'hash',80,0,'IMAGE',25000)")
+        }
+        var db = AppDatabase.build(context, name)
+        try {
+            val saved = db.uploadSessionDao().get("old")!!
+            assertEquals(25_000L, saved.nextPollAt)
+            assertEquals(null, saved.finalizingStartedAt)
+            assertEquals(80L, saved.confirmedOffset)
+            db.uploadSessionDao().schedulePoll("old", 5_000, 0)
+            db.close()
+            db = AppDatabase.build(context, name)
+            assertEquals(5_000L, db.uploadSessionDao().get("old")!!.nextPollAt)
+            assertEquals(0L, db.uploadSessionDao().get("old")!!.finalizingStartedAt)
+        } finally { db.close() }
+    }
+
+    private fun createExportedSchema(version: Int = 19) {
+        val schema = JSONObject(File("schemas/ru.tbcarus.photo_cloud_client.core.db.AppDatabase/$version.json").readText())
             .getJSONObject("database")
         val path = context.getDatabasePath(name).apply { parentFile?.mkdirs() }
         SQLiteDatabase.openOrCreateDatabase(path, null).use { sql ->

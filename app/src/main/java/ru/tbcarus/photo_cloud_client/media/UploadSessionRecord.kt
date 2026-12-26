@@ -31,11 +31,19 @@ data class UploadSessionRecord(
     val cancelPending: Boolean = false,
     val collection: MediaCollection = MediaCollection.IMAGE,
     val backupSource: String? = null,
-    val capturedAt: String? = null
+    val capturedAt: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val nextPollAt: Long = 0,
+    val finalizingStartedAt: Long? = null
 )
 
 @Dao
 interface UploadSessionDao {
+    @Query("UPDATE upload_sessions SET nextPollAt = :at, finalizingStartedAt = :startedAt WHERE clientRequestId = :requestId")
+    suspend fun schedulePoll(requestId: String, at: Long, startedAt: Long?)
+
+    @Query("UPDATE upload_sessions SET nextPollAt = :at WHERE clientRequestId = :requestId")
+    suspend fun deferPoll(requestId: String, at: Long)
+
     @Query("SELECT * FROM upload_sessions WHERE clientRequestId = :requestId")
     suspend fun get(requestId: String): UploadSessionRecord?
     @Insert(onConflict = OnConflictStrategy.ABORT)

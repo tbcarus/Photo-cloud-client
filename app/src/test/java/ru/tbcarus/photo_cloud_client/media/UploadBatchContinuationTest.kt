@@ -407,7 +407,7 @@ class UploadBatchContinuationTest {
     }
 
     @Test
-    fun emptyQueueAndRunWithoutProgressDoNotRegisterContinuation() = runBlocking {
+    fun emptyQueueStopsAndExhaustedBudgetContinuesReadyWork() = runBlocking {
         scheduler.enqueueUpload()
         assertEquals(WorkInfo.State.SUCCEEDED, runNextUploader().state)
         assertEquals(1, uploaderRuns().size)
@@ -421,7 +421,13 @@ class UploadBatchContinuationTest {
         assertEquals(WorkInfo.State.SUCCEEDED, run.state)
         assertTrue(precheckRequests.isEmpty())
         assertEquals(10, dao.countByStatus(MediaFileStatus.CHECKSUM_READY))
-        assertEquals(listOf(run.id), uploaderRuns().map { it.id })
+        assertEquals(2, uploaderRuns().size)
+        assertEquals(1, pendingUploaderRuns().size)
+        assertEquals(0, pendingUploaderRuns().single().runAttemptCount)
+        pingCostMs = 0
+        assertEquals(WorkInfo.State.SUCCEEDED, runNextUploader().state)
+        assertEquals(10, dao.countByStatus(MediaFileStatus.SYNCED))
+        assertTrue(pendingUploaderRuns().isEmpty())
     }
 
     @Test

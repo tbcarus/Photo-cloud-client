@@ -10,7 +10,8 @@ data class UploadResult(
     val succeeded: Int,
     val failed: Int,
     val leftPending: Int,
-    val rehashQueued: Int = 0
+    val rehashQueued: Int = 0,
+    val waitingMs: Long? = null
 )
 
 /** Результат всего запуска [FileUploadRepository.uploadPendingCameraFiles]. */

@@ -38,7 +38,7 @@ import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
         MediaFile::class, BackupSource::class, BackupFolder::class, BackupFile::class,
         CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class, ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparation::class
     ],
-    version = 17,
+    version = 19,
     exportSchema = true
 )
 @TypeConverters(AppDatabase.Converters::class)
@@ -264,6 +264,18 @@ abstract class AppDatabase : RoomDatabase() {
             "CREATE INDEX IF NOT EXISTS `index_backup_files_folderId` ON `backup_files` (`folderId`)"
         )
 
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE upload_sessions ADD COLUMN nextPollAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE upload_sessions ADD COLUMN finalizingStartedAt INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -278,6 +290,7 @@ abstract class AppDatabase : RoomDatabase() {
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
                 // Без пути миграции Room отказывает в открытии БД: очередь Camera и источники не удаляются молча.
                 .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_17_18, MIGRATION_18_19)
                 .build()
     }
 }

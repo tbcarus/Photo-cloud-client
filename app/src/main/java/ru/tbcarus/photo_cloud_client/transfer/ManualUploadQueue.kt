@@ -30,6 +30,12 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+sealed interface ManualQueueRun {
+    data object Done : ManualQueueRun
+    data object Retry : ManualQueueRun
+    data class Continue(val delayMs: Long = 0) : ManualQueueRun
+}
+
 /** FIFO ручных файлов. Room хранит задания, upload_sessions — протокол больших файлов. */
 @Singleton
 class ManualUploadQueue @Inject constructor(
@@ -45,6 +51,7 @@ class ManualUploadQueue @Inject constructor(
     @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val mutex = Mutex()
     private val enqueueMutex = Mutex()
+    private var continuationDelay: Long? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun enqueueInBackground(destination: UploadDestination, uris: List<Uri>) {
@@ -178,24 +185,32 @@ class ManualUploadQueue @Inject constructor(
         }
     }
 
-    /** true — временная проблема или исчерпан бюджет; WorkManager повторит с backoff. */
-    suspend fun run(budget: WorkBudget): Boolean = mutex.withLock {
-        val account = accounts.current() ?: return@withLock false
+    suspend fun run(budget: WorkBudget): Boolean = runDetailed(budget) != ManualQueueRun.Done
+
+    suspend fun continueRun(delayMs: Long) = scheduler.continueRun(delayMs)
+
+    suspend fun runDetailed(budget: WorkBudget): ManualQueueRun = mutex.withLock {
+        continuationDelay = null
+        val account = accounts.current() ?: return@withLock ManualQueueRun.Done
         coroutineScope {
             val parent = currentCoroutineContext()
             val watcher = launch {
                 accounts.observe().collect { if (it != account) parent.cancel() }
             }
             try {
-                if (!resumable.cleanupManual(account, budget)) return@coroutineScope true
+                if (!resumable.cleanupManual(account, budget)) return@coroutineScope ManualQueueRun.Retry
                 var processed = 0
                 while (!budget.isExhausted()) {
-                    val job = dao.next(account.serverUrl, account.accountId) ?: return@coroutineScope false
-                    if (accounts.current() != account) return@coroutineScope false
-                    if (process(job, account, budget)) return@coroutineScope true
-                    if (++processed >= 20) return@coroutineScope dao.next(account.serverUrl, account.accountId) != null
+                    val job = dao.next(account.serverUrl, account.accountId) ?: return@coroutineScope ManualQueueRun.Done
+                    if (accounts.current() != account) return@coroutineScope ManualQueueRun.Done
+                    continuationDelay = null
+                    if (process(job, account, budget)) {
+                        if (dao.next(account.serverUrl, account.accountId) == null) return@coroutineScope ManualQueueRun.Done
+                        return@coroutineScope continuationDelay?.let { ManualQueueRun.Continue(it) } ?: ManualQueueRun.Retry
+                    }
+                    if (++processed >= 20) break
                 }
-                dao.next(account.serverUrl, account.accountId) != null
+                if (dao.next(account.serverUrl, account.accountId) != null) ManualQueueRun.Continue() else ManualQueueRun.Done
             } finally {
                 watcher.cancel()
             }
@@ -203,13 +218,17 @@ class ManualUploadQueue @Inject constructor(
     }
 
     private suspend fun process(job: ManualUploadJob, account: BackupAccount, budget: WorkBudget): Boolean {
-        if (job.status == ManualUploadJob.CANCEL_PENDING) return cancelPending(job)
+        if (job.status == ManualUploadJob.CANCEL_PENDING) return cancelPending(job, budget)
         if (job.status == ManualUploadJob.RETRY_PENDING) {
             val requestId = job.sessionRequestId
             if (requestId != null) {
-                when (resumable.cancelManual(requestId)) {
+                when (val result = resumable.cancelManual(requestId, budget)) {
                     is ResumableResult.Complete -> { dao.setStatus(job.id, ManualUploadJob.COMPLETED); return false }
                     ResumableResult.Progress -> Unit
+                    is ResumableResult.Waiting -> {
+                        continuationDelay = result.delayMs
+                        return true
+                    }
                     else -> return true
                 }
             }
@@ -243,12 +262,13 @@ class ManualUploadQueue @Inject constructor(
                 catch (_: Exception) { return fail(job, "Не удалось прочитать исходный файл") }
             if (checksum == null) {
                 dao.resetVerifying(job.id)
+                continuationDelay = 0
                 return true
             }
             if (dao.setChecksum(job.id, checksum) == 0) return false
         }
         val ready = dao.get(job.id) ?: return false
-        if (ready.status == ManualUploadJob.CANCEL_PENDING) return cancelPending(ready)
+        if (ready.status == ManualUploadJob.CANCEL_PENDING) return cancelPending(ready, budget)
         if (ready.sessionRequestId == null) {
             val matches = findByName(ready) ?: return true
             if (dao.get(ready.id)?.status == ManualUploadJob.FAILED) return false
@@ -294,16 +314,18 @@ class ManualUploadQueue @Inject constructor(
         return when (result) {
             is ResumableResult.Complete -> {
                 if (result.file.checksum.equals(job.checksum, ignoreCase = true) && (result.file.id ?: 0L) > 0) {
-                    dao.setStatus(job.id, ManualUploadJob.COMPLETED)
-                    resumable.forget(current.sessionRequestId!!)
-                    false
+                    !dao.finishSession(job.id, current.sessionRequestId!!, completed = true)
                 } else fail(job, "Контрольная сумма ответа Server не совпадает")
             }
             ResumableResult.Progress -> {
-                if (dao.get(job.id)?.status == ManualUploadJob.CANCEL_PENDING) cancelPending(current) else true
+                if (dao.get(job.id)?.status == ManualUploadJob.CANCEL_PENDING) cancelPending(current, budget)
+                else { continuationDelay = 0; true }
+            }
+            is ResumableResult.Waiting -> {
+                continuationDelay = result.delayMs
+                true
             }
             ResumableResult.Retry -> {
-                if (resumable.manualRecord(current.sessionRequestId!!) == null) dao.clearSessionRequestId(job.id)
                 true
             }
             ResumableResult.SourceChanged -> fail(job, "Исходный файл изменился или недоступен")
@@ -386,15 +408,16 @@ class ManualUploadQueue @Inject constructor(
         return true
     }
 
-    private suspend fun cancelPending(job: ManualUploadJob): Boolean {
+    private suspend fun cancelPending(job: ManualUploadJob, budget: WorkBudget): Boolean {
         val requestId = job.sessionRequestId
         if (requestId == null) return reconcileMultipart(job, cancel = true)
-        return when (val result = resumable.cancelManual(requestId)) {
+        return when (val result = resumable.cancelManual(requestId, budget)) {
             is ResumableResult.Complete -> {
                 dao.setStatus(job.id, ManualUploadJob.COMPLETED)
                 false
             }
             ResumableResult.Progress -> { dao.setStatus(job.id, ManualUploadJob.CANCELLED); false }
+            is ResumableResult.Waiting -> { continuationDelay = result.delayMs; true }
             else -> true
         }
     }

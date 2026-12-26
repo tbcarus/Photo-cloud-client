@@ -80,6 +80,8 @@ class ResumableUploadTest {
     private val completes = AtomicInteger()
     private val cancels = AtomicInteger()
     private val clockMs = AtomicLong()
+    private val publicationPolls = mutableListOf<Long>()
+    private lateinit var cameraSource: CameraUploadSource
     private var advanceClockAfterPatch = false
     private var advanceClockAfterGet = false
     private var sourceState: CameraSourceState = CameraSourceState.Current
@@ -95,6 +97,9 @@ class ResumableUploadTest {
     private var challengePatch = false
     private var completed = false
     private var finalizing = false
+    private var completionDelayMs = 0L
+    private var readyAt: Long? = null
+    private var terminalState: String? = null
     private var bytes = ByteArray(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt() + 3) { (it % 251).toByte() }
 
     @Before fun setUp() {
@@ -130,7 +135,10 @@ class ResumableUploadTest {
                 return ByteArrayInputStream(bytes, start, bytes.size - start)
             }
         }
+        cameraSource = source
         uploader = ResumableUpload(db.uploadSessionDao(), db.mediaFileDao(), accounts, api, source, wifi)
+        uploader.wallTime = { clockMs.get() }
+        uploader.pollDelay = { clockMs.addAndGet(it); Unit }
     }
 
     @After fun tearDown() {
@@ -145,6 +153,211 @@ class ResumableUploadTest {
         pause.setPaused(false)
         uploader.backupPause = pause
         return pause
+    }
+
+    @Test fun cameraPublicationImmediate() = publication("CAMERA", 0)
+    @Test fun cameraPublicationAfterOneSecond() = publication("CAMERA", 1_000)
+    @Test fun cameraPublicationAfterFourSeconds() = publication("CAMERA", 4_000)
+    @Test fun cameraPublicationAfterEightSeconds() = publication("CAMERA", 8_000)
+    @Test fun cameraPublicationAfterTwelveSeconds() = publication("CAMERA", 12_000)
+    @Test fun cameraPublicationAfterSixtySeconds() = publication("CAMERA", 60_000)
+    @Test fun safPublicationImmediate() = publication("SAF", 0)
+    @Test fun safPublicationAfterOneSecond() = publication("SAF", 1_000)
+    @Test fun safPublicationAfterFourSeconds() = publication("SAF", 4_000)
+    @Test fun safPublicationAfterEightSeconds() = publication("SAF", 8_000)
+    @Test fun safPublicationAfterTwelveSeconds() = publication("SAF", 12_000)
+    @Test fun safPublicationAfterSixtySeconds() = publication("SAF", 60_000)
+    @Test fun manualPublicationImmediate() = publication("MANUAL", 0)
+    @Test fun manualPublicationAfterOneSecond() = publication("MANUAL", 1_000)
+    @Test fun manualPublicationAfterFourSeconds() = publication("MANUAL", 4_000)
+    @Test fun manualPublicationAfterEightSeconds() = publication("MANUAL", 8_000)
+    @Test fun manualPublicationAfterTwelveSeconds() = publication("MANUAL", 12_000)
+    @Test fun manualPublicationAfterSixtySeconds() = publication("MANUAL", 60_000)
+
+    private fun publication(kind: String, delayMs: Long) = runBlocking {
+        completionDelayMs = delayMs
+        loseComplete = true
+        val saf = if (kind == "SAF") safFile() else null
+        val manual = if (kind == "MANUAL") manualJob() else null
+        suspend fun transfer() = when (kind) {
+            "SAF" -> uploader.saf(saf!!, "source-uuid", safUri(saf), 7, WorkBudget.UNLIMITED) { false }
+            "MANUAL" -> uploader.manual(manual!!, WorkBudget.UNLIMITED, { false }, {})
+            else -> uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false }
+        }
+        var result = transfer()
+        val requests = server.requestCount
+        val chunks = patches.toList()
+        var polls = 0
+        while (result is ResumableResult.Waiting) {
+            assertEquals(15_000L, result.delayMs)
+            assertTrue(transfer() is ResumableResult.Waiting)
+            assertEquals(requests + polls, server.requestCount)
+            clockMs.addAndGet(15_000)
+            polls++
+            result = transfer()
+            assertTrue(polls <= 4)
+        }
+        assertTrue(result is ResumableResult.Complete)
+        val schedule = listOf(0L, 2_000L, 5_000L, 10_000L, 25_000L, 40_000L, 55_000L, 70_000L)
+        val expected = schedule.takeWhile { it < delayMs } + schedule.first { it >= delayMs }
+        assertEquals(expected, publicationPolls)
+        assertEquals(chunks, patches)
+        assertEquals(bytes.size, patches.sum())
+        assertEquals(1, completes.get())
+        assertEquals(1, creates.get())
+        assertEquals(requests + polls, server.requestCount)
+    }
+
+    @Test fun shortWaitRespectsBudgetAndRestartKeepsScheduleWithoutResendingBytes() = runBlocking {
+        completionDelayMs = 4_000
+        val budget = WorkBudget(SyncClock { clockMs.get() }, 1_000)
+        assertEquals(ResumableResult.Waiting(2_000), uploader.camera(file(), 7, budget) { false })
+        val saved = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        assertEquals(0L, saved.finalizingStartedAt)
+        assertEquals(2_000L, saved.nextPollAt)
+        val chunks = patches.toList()
+        clockMs.set(1_000)
+        uploader = ResumableUpload(db.uploadSessionDao(), db.mediaFileDao(), accounts, api, cameraSource, wifi).also {
+            it.wallTime = { clockMs.get() }
+            it.pollDelay = { delay -> clockMs.addAndGet(delay); Unit }
+        }
+        assertTrue(uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(listOf(0L, 2_000L, 5_000L), publicationPolls)
+        assertEquals(chunks, patches)
+        assertEquals(1, completes.get())
+        assertEquals(1, creates.get())
+    }
+
+    @Test fun budgetExpiringDuringDelayDefersDuePollWithoutBackoff() = runBlocking {
+        completionDelayMs = 8_000
+        uploader.pollDelay = { clockMs.addAndGet(it + 1_000); Unit }
+        val budget = WorkBudget(SyncClock { clockMs.get() }, 2_500)
+        assertEquals(ResumableResult.Waiting(0), uploader.camera(file(), 7, budget) { false })
+        assertEquals(listOf(0L), publicationPolls)
+        assertEquals(2_000L, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single().nextPollAt)
+        uploader.pollDelay = { clockMs.addAndGet(it); Unit }
+        assertTrue(uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(listOf(0L, 3_000L, 5_000L, 10_000L), publicationPolls)
+        assertEquals(bytes.size, patches.sum())
+    }
+
+    @Test fun coroutineCancellationDuringShortWaitPreservesNextPoll() = runBlocking {
+        completionDelayMs = 8_000
+        val sleeping = kotlinx.coroutines.CompletableDeferred<Unit>()
+        uploader.pollDelay = { sleeping.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+        val task = launch { uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false } }
+        withTimeout(10_000) { sleeping.await() }
+        task.cancel()
+        task.join()
+        assertEquals(listOf(0L), publicationPolls)
+        assertEquals(2_000L, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single().nextPollAt)
+        assertEquals(bytes.size, patches.sum())
+    }
+
+    @Test fun interruptedPollReservesNextDeadlineBeforeGet() = runBlocking {
+        completionDelayMs = 4_000
+        assertEquals(ResumableResult.Waiting(2_000), uploader.camera(file(), 7,
+            WorkBudget(SyncClock { clockMs.get() }, 1_000)) { false })
+        clockMs.set(2_000)
+        holdGet = true
+        val task = launch(Dispatchers.IO) { uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false } }
+        assertTrue(withContext(Dispatchers.IO) { getStarted.await(10, TimeUnit.SECONDS) })
+        task.cancel()
+        task.join()
+        val saved = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        assertEquals(5_000L, saved.nextPollAt)
+        holdGet = false
+        uploader = ResumableUpload(db.uploadSessionDao(), db.mediaFileDao(), accounts, api, cameraSource, wifi).also {
+            it.wallTime = { clockMs.get() }
+            it.pollDelay = { delay -> clockMs.addAndGet(delay); Unit }
+        }
+        assertTrue(uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false } is ResumableResult.Complete)
+        assertEquals(listOf(0L, 2_000L, 5_000L), publicationPolls)
+        assertEquals(bytes.size, patches.sum())
+        assertEquals(1, completes.get())
+    }
+
+    private suspend fun manualJob(): ManualUploadJob {
+        val docs = object : LocalDocuments(ApplicationProvider.getApplicationContext()) {
+            override fun hasPersistedRead(uri: Uri) = true
+            override fun describe(uri: Uri) = LocalFile(uri, "manual.bin", bytes.size.toLong(), "application/octet-stream")
+            override fun lastModified(uri: Uri): Long? = 2
+            override fun openAt(uri: Uri, offset: Long): InputStream = ByteArrayInputStream(bytes, offset.toInt(), bytes.size - offset.toInt())
+        }
+        uploader.manualSource = ManualUploadSource(docs)
+        uploader.manualJobs = db.manualUploadDao()
+        val job = ManualUploadJob("job", account.serverUrl, account.accountId, "content://manual/file", "manual.bin",
+            bytes.size.toLong(), null, 2, 7, false, checksum, UUID.randomUUID().toString(),
+            status = ManualUploadJob.RUNNING, operationId = "operation")
+        db.manualUploadDao().insert(listOf(job))
+        return job
+    }
+
+    @Test fun expiredWithAdvancedOffsetRotatesOnceAndLostCreateKeepsNewUuid() = runBlocking {
+        val job = manualJob()
+        db.uploadSessionDao().insert(UploadSessionRecord(job.sessionRequestId!!, account.serverUrl, account.accountId,
+            "MANUAL", job.id, job.uri, 7, job.name, bytes.size.toLong(), 2, false, checksum, sessionId))
+        offset.set(100)
+        terminalState = "EXPIRED"
+        assertEquals(ResumableResult.Progress, uploader.manual(job, WorkBudget.UNLIMITED, { false }, {}))
+        val next = db.manualUploadDao().get(job.id)!!
+        assertTrue(next.sessionRequestId != job.sessionRequestId)
+        assertEquals(null, db.uploadSessionDao().get(job.sessionRequestId))
+        terminalState = null
+        offset.set(0)
+        loseCreate = true
+        assertEquals(ResumableResult.Retry, uploader.manual(next, WorkBudget.UNLIMITED, { false }, {}))
+        assertTrue(uploader.manual(next, WorkBudget.UNLIMITED, { false }, {}) is ResumableResult.Complete)
+        assertEquals(listOf(next.sessionRequestId, next.sessionRequestId), createIds)
+        assertEquals(bytes.size, patches.sum())
+    }
+
+    @Test fun cancelWaitsForFinalizingAndCommitsCancellationWithoutBytes() = runBlocking {
+        val job = manualJob()
+        db.uploadSessionDao().insert(UploadSessionRecord(job.sessionRequestId!!, account.serverUrl, account.accountId,
+            "MANUAL", job.id, job.uri, 7, job.name, bytes.size.toLong(), 2, false, checksum, sessionId))
+        db.manualUploadDao().requestCancel(job.id)
+        finalizing = true
+        assertEquals(ResumableResult.Waiting(15_000), uploader.cancelManual(job.sessionRequestId))
+        val requests = server.requestCount
+        assertEquals(ResumableResult.Waiting(15_000), uploader.cancelManual(job.sessionRequestId))
+        assertEquals(requests, server.requestCount)
+        assertEquals(ManualUploadJob.CANCEL_PENDING, db.manualUploadDao().get(job.id)!!.status)
+        clockMs.set(25_000)
+        finalizing = false
+        assertEquals(ResumableResult.Progress, uploader.cancelManual(job.sessionRequestId))
+        assertEquals(ManualUploadJob.CANCELLED, db.manualUploadDao().get(job.id)!!.status)
+        assertEquals(null, db.uploadSessionDao().get(job.sessionRequestId))
+        assertTrue(patches.isEmpty())
+    }
+
+    @Test fun cancellationRejectsInvalidReceiptAnd404KeepsReconciliation() = runBlocking {
+        val job = manualJob()
+        db.uploadSessionDao().insert(UploadSessionRecord(job.sessionRequestId!!, account.serverUrl, account.accountId,
+            "MANUAL", job.id, job.uri, 7, job.name, bytes.size.toLong(), 2, false, checksum, sessionId))
+        db.manualUploadDao().requestCancel(job.id)
+        completed = true
+        checksum = "b".repeat(64)
+        assertEquals(ResumableResult.Retry, uploader.cancelManual(job.sessionRequestId))
+        assertEquals(ManualUploadJob.CANCEL_PENDING, db.manualUploadDao().get(job.id)!!.status)
+        assertTrue(db.uploadSessionDao().get(job.sessionRequestId) != null)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+        }
+        assertEquals(ResumableResult.Retry, uploader.cancelManual(job.sessionRequestId))
+        assertEquals(ManualUploadJob.CANCEL_PENDING, db.manualUploadDao().get(job.id)!!.status)
+        assertTrue(db.uploadSessionDao().get(job.sessionRequestId) != null)
+        assertTrue(patches.isEmpty())
+    }
+
+    @Test fun missingLocalSessionReconcilesOriginalUuidInsteadOfAssumingCancelled() = runBlocking {
+        val job = manualJob()
+        db.manualUploadDao().requestCancel(job.id)
+        completed = true
+        assertTrue(uploader.cancelManual(job.sessionRequestId!!) is ResumableResult.Complete)
+        assertEquals(listOf(job.sessionRequestId), createIds)
+        assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get(job.id)!!.status)
+        assertTrue(patches.isEmpty())
     }
 
     @Test fun userPauseBetweenBlocksFinishesWholeCameraFileAndBlocksNextRun() = runBlocking {
@@ -173,7 +386,7 @@ class ResumableUploadTest {
             runBlocking { pause.setPaused(true) }
             `when`(wifi.current()).thenReturn(null)
         }
-        assertEquals(ResumableResult.Progress, uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false })
+        assertEquals(ResumableResult.Retry, uploader.camera(file(), 7, WorkBudget.UNLIMITED) { false })
         val saved = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
         assertEquals(SyncConfig.RESUMABLE_CHUNK_BYTES, saved.confirmedOffset)
         val count = server.requestCount
@@ -352,7 +565,14 @@ class ResumableUploadTest {
         db.uploadSessionDao().insert(UploadSessionRecord(requestId, account.serverUrl, account.accountId,
             "MANUAL", "job-1", "content://manual/file", 7, "manual.bin", bytes.size.toLong(), 2,
             false, checksum, sessionId))
+        uploader.manualJobs = db.manualUploadDao()
+        db.manualUploadDao().insert(listOf(ManualUploadJob("job-1", account.serverUrl, account.accountId,
+            "content://manual/file", "manual.bin", bytes.size.toLong(), null, 2, 7, false,
+            checksum = checksum, sessionRequestId = requestId, status = ManualUploadJob.CANCEL_PENDING,
+            operationId = "operation")))
         val result = uploader.cancelManual(requestId)
+        assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get("job-1")!!.status)
+        assertEquals(bytes.size.toLong(), db.manualUploadDao().get("job-1")!!.confirmedOffset)
         assertTrue(result is ResumableResult.Complete)
         assertEquals(101L, (result as ResumableResult.Complete).file.id)
         assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
@@ -374,7 +594,7 @@ class ResumableUploadTest {
             false, checksum, sessionId))
         advanceClockAfterGet = true
         val budget = WorkBudget(SyncClock { clockMs.get() }, 1)
-        assertEquals(ResumableResult.Retry, uploader.camera(file(), 7, budget) { false })
+        assertEquals(ResumableResult.Progress, uploader.camera(file(), 7, budget) { false })
         assertEquals(emptyList<Int>(), patches)
     }
 
@@ -694,6 +914,8 @@ class ResumableUploadTest {
                 } else dto()
             }
             request.method == "GET" && path.endsWith(sessionId) -> {
+                if (readyAt != null) publicationPolls += clockMs.get()
+                if (readyAt?.let { clockMs.get() >= it } == true) { completed = true; finalizing = false }
                 if (advanceClockAfterGet) clockMs.set(1)
                 if (holdGet) {
                     getStarted.countDown()
@@ -724,7 +946,9 @@ class ResumableUploadTest {
             }
             request.method == "POST" && path.endsWith("$sessionId/complete") -> {
                 completes.incrementAndGet()
-                completed = true
+                completed = completionDelayMs == 0L
+                finalizing = !completed
+                readyAt = clockMs.get() + completionDelayMs
                 if (loseComplete) {
                     loseComplete = false
                     MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
@@ -740,5 +964,5 @@ class ResumableUploadTest {
     }
 
     private fun dto(): MockResponse = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
-        .setBody("""{"id":"$sessionId","confirmedOffset":${offset.get()},"state":"${if (completed) "COMPLETED" else if (finalizing) "FINALIZING" else "UPLOADING"}","maxChunkSizeBytes":16777216,"result":${if (completed) """{"id":101,"folderId":7,"originalFilename":"large.bin","size":${bytes.size},"checksum":"$checksum"}""" else "null"}}""")
+        .setBody("""{"id":"$sessionId","confirmedOffset":${offset.get()},"state":"${terminalState ?: if (completed) "COMPLETED" else if (finalizing) "FINALIZING" else "UPLOADING"}","maxChunkSizeBytes":16777216,"result":${if (completed) """{"id":101,"folderId":7,"originalFilename":"large.bin","size":${bytes.size},"checksum":"$checksum"}""" else "null"}}""")
 }

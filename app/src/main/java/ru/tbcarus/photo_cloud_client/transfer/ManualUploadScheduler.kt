@@ -38,6 +38,9 @@ class ManualUploadScheduler @Inject constructor(
         manager.enqueueUniqueWork("manual_library_upload", ExistingWorkPolicy.APPEND_OR_REPLACE, request())
     }
 
+    suspend fun continueRun(delayMs: Long) = ru.tbcarus.photo_cloud_client.media.UploadContinuation.enqueue(
+        manager, "manual_library_upload", request(delayMs))
+
     fun start() {
         periodic()
         scope.launch {
@@ -52,6 +55,7 @@ class ManualUploadScheduler @Inject constructor(
             PeriodicWorkRequestBuilder<ManualUploadWorker>(15, TimeUnit.MINUTES).setConstraints(constraints).build())
     }
 
-    private fun request() = OneTimeWorkRequestBuilder<ManualUploadWorker>()
+    private fun request(delayMs: Long = 0) = OneTimeWorkRequestBuilder<ManualUploadWorker>()
+        .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
         .setConstraints(constraints).build()
 }

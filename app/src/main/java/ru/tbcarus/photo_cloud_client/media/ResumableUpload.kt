@@ -4,7 +4,6 @@ import ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,6 +36,7 @@ import kotlin.math.min
 sealed interface ResumableResult {
     data class Complete(val file: FileItemDto) : ResumableResult
     data object Progress : ResumableResult
+    data class Waiting(val delayMs: Long) : ResumableResult
     data object Retry : ResumableResult
     data object ChecksumMismatch : ResumableResult
     data object SourceChanged : ResumableResult
@@ -59,6 +59,45 @@ class ResumableUpload @Inject constructor(
     @Inject lateinit var safSource: SafUploadSource
     @Inject lateinit var manualSource: ManualUploadSource
     @Inject lateinit var manualJobs: ManualUploadDao
+
+    internal var wallTime: () -> Long = System::currentTimeMillis
+    internal var pollDelay: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
+
+    private suspend fun schedulePoll(record: UploadSessionRecord): UploadSessionRecord {
+        val now = wallTime()
+        // Записи П01 без начала ожидания сохраняют прежний редкий опрос.
+        val start = record.finalizingStartedAt ?: now.takeIf { record.nextPollAt == 0L }
+        val next = FinalizingPollPolicy.nextAt(start, now, record.nextPollAt)
+        sessions.schedulePoll(record.clientRequestId, next, start)
+        return record.copy(nextPollAt = next, finalizingStartedAt = start)
+    }
+
+    private suspend fun awaitPoll(record: UploadSessionRecord, budget: WorkBudget): ResumableResult.Waiting? {
+        val waitMs = FinalizingPollPolicy.delayMs(record.nextPollAt, wallTime())
+        if (waitMs > 0) {
+            if (!FinalizingPollPolicy.isShort(record.finalizingStartedAt, record.nextPollAt) || budget.remainingMs() <= waitMs)
+                return ResumableResult.Waiting(waitMs)
+            pollDelay(waitMs)
+            currentCoroutineContext().ensureActive()
+        }
+        val remaining = FinalizingPollPolicy.delayMs(record.nextPollAt, wallTime())
+        return if (remaining > 0 || budget.isExhausted()) ResumableResult.Waiting(remaining) else null
+    }
+
+    suspend fun awaitingPublication(kind: String, sourceId: String? = null): Boolean {
+        val account = accounts.current() ?: return false
+        return sessions.forAccount(account.serverUrl, account.accountId).any {
+            it.sourceKind == kind && (sourceId == null || it.sourceId == sourceId) && it.nextPollAt > 0
+        }
+    }
+
+    private suspend fun finishManual(record: UploadSessionRecord, file: FileItemDto?): ResumableResult {
+        if (!::manualJobs.isInitialized) return ResumableResult.Retry
+        if (file != null && ((file.id ?: 0) <= 0 || !file.checksum.equals(record.checksum, ignoreCase = true)))
+            return ResumableResult.Retry
+        if (!manualJobs.finishSession(record.sourceId, record.clientRequestId, file != null)) return ResumableResult.Retry
+        return file?.let { ResumableResult.Complete(it) } ?: ResumableResult.Progress
+    }
 
     private suspend fun service(account: BackupAccount): UploadSessionService {
         if (accounts.current() != account) throw IOException("Сессия или Server изменились")
@@ -102,9 +141,11 @@ class ResumableUpload @Inject constructor(
     suspend fun cleanupManual(account: BackupAccount, budget: WorkBudget): Boolean {
         for (record in sessions.forAccount(account.serverUrl, account.accountId)) {
             if (record.sourceKind != "MANUAL" || !record.cancelPending) continue
+            if (::manualJobs.isInitialized && manualJobs.get(record.sourceId)?.status in
+                setOf(ManualUploadJob.CANCEL_PENDING, ManualUploadJob.RETRY_PENDING)) continue
             if (budget.isExhausted()) return false
-            when (cancelManual(record.clientRequestId)) {
-                is ResumableResult.Complete -> if (::manualJobs.isInitialized) manualJobs.setStatus(record.sourceId, ManualUploadJob.COMPLETED)
+            when (cancelManual(record.clientRequestId, budget)) {
+                is ResumableResult.Complete -> Unit
                 ResumableResult.Progress -> Unit
                 else -> return false
             }
@@ -112,34 +153,48 @@ class ResumableUpload @Inject constructor(
         return true
     }
 
-    suspend fun cancelManual(requestId: String): ResumableResult {
-        val record = sessions.get(requestId) ?: return ResumableResult.Progress
+    suspend fun cancelManual(requestId: String, budget: WorkBudget = WorkBudget.UNLIMITED): ResumableResult {
+        var record = sessions.get(requestId) ?: run {
+            // Старая версия клиента могла удалить локальную сессию до фиксации задания.
+            // Восстанавливаем тот же UUID для сверки create; отсутствие строки не доказывает исход.
+            if (!::manualJobs.isInitialized) return ResumableResult.Retry
+            val job = manualJobs.bySession(requestId) ?: return ResumableResult.Retry
+            UploadSessionRecord(requestId, job.serverUrl, job.accountId, "MANUAL", job.id, job.uri,
+                job.folderId, job.name, job.size ?: return ResumableResult.Retry, job.lastModified ?: 0,
+                false, job.checksum ?: return ResumableResult.Retry).also { sessions.insert(it) }
+        }
         val account = BackupAccount(record.serverUrl, record.accountId)
         if (accounts.current() != account) return ResumableResult.Retry
         return try {
             sessions.requestCancel(requestId)
-            val id = record.serverSessionId ?: run {
-                val created = manualService(account).create(record.createRequest()).await()
-                if (!created.isSuccessful) return ResumableResult.Retry
-                val state = created.body()?.valid(record.size) ?: return ResumableResult.Retry
-                state.id!!
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (record.nextPollAt > 0) {
+                    awaitPoll(record, budget)?.let { return it }
+                    record = schedulePoll(record)
+                } else if (budget.isExhausted()) return ResumableResult.Waiting(0)
+                val id = record.serverSessionId ?: run {
+                    val created = manualService(account).create(record.createRequest()).await()
+                    if (!created.isSuccessful) return ResumableResult.Retry
+                    val state = created.body()?.valid(record.size) ?: return ResumableResult.Retry
+                    state.id!!
+                }
+                val response = manualService(account).cancel(id).await()
+                if (response.isSuccessful) {
+                    return finishManual(record, null)
+                }
+                if (response.code() != 409) return ResumableResult.Retry
+                val state = manualService(account).get(id).await()
+                if (!state.isSuccessful) return ResumableResult.Retry
+                when (state.body()?.state) {
+                    "COMPLETED" -> return state.body()?.result?.let { finishManual(record, it) } ?: ResumableResult.Retry
+                    "CANCELLED", "EXPIRED", "FAILED" -> return finishManual(record, null)
+                    "FINALIZING" -> if (record.nextPollAt == 0L) record = schedulePoll(record)
+                    else -> return ResumableResult.Retry
+                }
             }
-            val response = manualService(account).cancel(id).await()
-            if (response.isSuccessful || response.code() == 404) {
-                sessions.delete(requestId)
-                return ResumableResult.Progress
-            }
-            if (response.code() != 409) return ResumableResult.Retry
-            val state = manualService(account).get(id).await()
-            if (!state.isSuccessful) return ResumableResult.Retry
-            when (state.body()?.state) {
-                "COMPLETED" -> state.body()?.result?.let {
-                    sessions.delete(requestId)
-                    ResumableResult.Complete(it)
-                } ?: ResumableResult.Retry
-                "CANCELLED", "EXPIRED" -> { sessions.delete(requestId); ResumableResult.Progress }
-                else -> ResumableResult.Retry
-            }
+            @Suppress("UNREACHABLE_CODE")
+            ResumableResult.Retry
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -261,19 +316,23 @@ class ResumableUpload @Inject constructor(
     private suspend fun transfer(initial: UploadSessionRecord, account: BackupAccount, bytes: UploadByteSource, budget: WorkBudget,
                                  isPaused: suspend () -> Boolean, onOffset: suspend (Long) -> Unit = {}): ResumableResult {
         var record = initial
-        var admitted = record.sourceKind == "MANUAL"
-        var progressed = false
-        var finalizingPolls = 0
+        var admitted = record.sourceKind == "MANUAL" || record.nextPollAt > 0
         var lastConflictOffset: Long? = null
         var uncertainCompleteAttempts = 0
-        fun pending() = if (progressed) ResumableResult.Progress else ResumableResult.Retry
+        fun pending() = ResumableResult.Retry
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (budget.isExhausted()) return pending()
+            if (record.nextPollAt > 0) {
+                awaitPoll(record, budget)?.let { return it }
+                // Срок следующей сверки записан до GET: смерть процесса не создаёт повторный опрос.
+                record = schedulePoll(record)
+            } else if (budget.isExhausted()) return ResumableResult.Progress
             when (bytes.currentState(record)) {
                 CameraSourceState.Missing, CameraSourceState.Changed -> {
+                    if (record.sourceKind == "MANUAL" && ::manualJobs.isInitialized)
+                        manualJobs.failIfActive(record.sourceId, "Исходный файл изменился или недоступен")
                     sessions.requestCancel(record.clientRequestId)
-                    return if (cancel(record, account)) ResumableResult.SourceChanged else pending()
+                    return if (cancel(record, account, budget)) ResumableResult.SourceChanged else pending()
                 }
                 CameraSourceState.Unavailable -> return pending()
                 CameraSourceState.Current -> Unit
@@ -287,7 +346,6 @@ class ResumableUpload @Inject constructor(
                 val response = if (!admitted && ::backupPause.isInitialized) backupPause.sendFirst(call) else call.await()
                 admitted = true
                 if (response.code() == 404 && record.serverSessionId != null) {
-                    sessions.delete(record.clientRequestId)
                     return pending()
                 }
                 if (!response.isSuccessful) {
@@ -307,7 +365,6 @@ class ResumableUpload @Inject constructor(
                 return pending()
             }
             onOffset(remote.confirmedOffset!!)
-            if (remote.confirmedOffset!! > record.confirmedOffset) progressed = true
             record = record.copy(serverSessionId = remote.id, confirmedOffset = remote.confirmedOffset)
             when (remote.state) {
                 "COMPLETED" -> {
@@ -320,18 +377,26 @@ class ResumableUpload @Inject constructor(
                     // Сохраняем терминальную SAF-сессию до сверки назначения, иначе новый UUID отправит все байты снова.
                     if (record.sourceKind == "SAF" && remote.error != "CHECKSUM_MISMATCH")
                         return ResumableResult.Failed(FailureReason.HTTP_409, remote.error ?: "UPLOAD_FAILED")
-                    sessions.delete(record.clientRequestId)
+                    if (record.sourceKind != "MANUAL") sessions.delete(record.clientRequestId)
                     return if (remote.error == "CHECKSUM_MISMATCH") ResumableResult.ChecksumMismatch
                     else if (record.sourceKind == "MANUAL") ResumableResult.Failed(FailureReason.HTTP_409)
                     else pending() // Терминальная сессия не продолжима; новый UUID создаётся в следующем прогоне.
                 }
-                "CANCELLED", "EXPIRED" -> {
+                "EXPIRED" -> {
+                    if (record.sourceKind == "MANUAL") {
+                        if (!::manualJobs.isInitialized) return ResumableResult.Retry
+                        if (!manualJobs.restartExpired(record.sourceId, record.clientRequestId, UUID.randomUUID().toString()))
+                            return ResumableResult.Progress
+                    } else sessions.delete(record.clientRequestId)
+                    return ResumableResult.Progress
+                }
+                "CANCELLED" -> {
+                    if (record.sourceKind == "MANUAL") return finishManual(record, null)
                     sessions.delete(record.clientRequestId)
-                    return pending()
+                    return ResumableResult.Progress
                 }
                 "FINALIZING" -> {
-                    if (++finalizingPolls >= 3) return pending()
-                    delay(2_000)
+                    if (record.nextPollAt == 0L) record = schedulePoll(record)
                     continue
                 }
                 "UPLOADING" -> Unit
@@ -339,7 +404,7 @@ class ResumableUpload @Inject constructor(
             }
             val offset = remote.confirmedOffset!!
             currentCoroutineContext().ensureActive()
-            if (budget.isExhausted()) return pending()
+            if (budget.isExhausted()) return ResumableResult.Progress
             if (isPaused()) return ResumableResult.Progress
             if (offset == record.size) {
                 try {
@@ -371,7 +436,6 @@ class ResumableUpload @Inject constructor(
                     if (state.isSuccessful && confirmed != null && confirmed > offset) {
                         sessions.setOffset(record.clientRequestId, confirmed)
                         onOffset(confirmed)
-                        progressed = true
                         continue
                     }
                     return pending()
@@ -398,12 +462,15 @@ class ResumableUpload @Inject constructor(
             if (acknowledged.confirmedOffset!! <= offset) return pending()
             sessions.setOffset(record.clientRequestId, acknowledged.confirmedOffset)
             onOffset(acknowledged.confirmedOffset!!)
-            progressed = true
             lastConflictOffset = null
         }
     }
 
-    private suspend fun cancel(record: UploadSessionRecord, account: BackupAccount): Boolean {
+    private suspend fun cancel(record: UploadSessionRecord, account: BackupAccount, budget: WorkBudget = WorkBudget.UNLIMITED): Boolean {
+        if (record.sourceKind == "MANUAL") return when (cancelManual(record.clientRequestId, budget)) {
+            is ResumableResult.Complete, ResumableResult.Progress -> true
+            else -> false
+        }
         return try {
             val id = record.serverSessionId ?: run {
                 val response = (if (record.sourceKind == "MANUAL") manualService(account) else service(account)).create(record.createRequest()).await()

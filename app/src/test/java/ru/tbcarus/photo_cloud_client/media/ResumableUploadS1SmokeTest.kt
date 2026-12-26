@@ -75,7 +75,7 @@ class ResumableUploadS1SmokeTest {
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-jar", jar.toString(),
                 "--server.port=$port", "--storage.root=${work.resolve("storage")}",
                 "--storage.temp-dir=${work.resolve("storage/tmp")}",
-                "--storage.max-file-size-bytes=1024", "--upload.maintenance-interval=PT0.2S",
+                "--storage.max-file-size-bytes=1024",
                 "--logging.level.root=WARN"
             ).redirectErrorStream(true).redirectOutput(log.toFile())
             process.environment().putAll(mapOf(
@@ -110,7 +110,7 @@ class ResumableUploadS1SmokeTest {
             assertEquals(200, folder.code)
             val folderId = JsonParser.parseString(String(folder.body, Charsets.UTF_8)).asJsonObject.get("id").asLong
 
-            val bytes = ByteArray(SyncConfig.RESUMABLE_CHUNK_BYTES.toInt() + 3) { (it % 251).toByte() }
+            val bytes = ByteArray(SyncConfig.MULTIPART_MAX_BYTES.toInt() + 3) { (it % 251).toByte() }
             val checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
             val service = Retrofit.Builder().baseUrl(baseUrl)
                 .client(OkHttpClient.Builder().addInterceptor { chain ->
@@ -139,19 +139,25 @@ class ResumableUploadS1SmokeTest {
             val file = MediaFile(42, uri = "content://media/42", displayName = "a1-smoke.jpg", relativePath = "DCIM/Camera/",
                 mimeType = "image/jpeg", size = bytes.size.toLong(), createdAt = 1, lastModified = 2,
                 checksum = checksum, status = MediaFileStatus.PENDING_UPLOAD)
-            var result: ResumableResult = ResumableResult.Retry
-            repeat(15) {
-                if (result !is ResumableResult.Complete) {
-                    result = upload.camera(file, folderId, WorkBudget.UNLIMITED) { false }
-                    if (result !is ResumableResult.Complete) kotlinx.coroutines.delay(1_000)
-                }
-            }
+            val result = awaitPublication { upload.camera(file, folderId, WorkBudget.UNLIMITED) { false } }
             assertTrue("S1 result=$result; log=${String(Files.readAllBytes(log)).takeLast(1000)}", result is ResumableResult.Complete)
             val saved = (result as ResumableResult.Complete).file
             assertEquals(checksum, saved.checksum)
             val download = request(http, baseUrl, "GET", "api/v1/files/${saved.id}/download", token = token)
             assertEquals(200, download.code)
             assertArrayEquals(bytes, download.body)
+
+            bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+            val secondChecksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+            val second = file.copy(mediaStoreId = 44, uri = "content://media/44", displayName = "p01-second.bin", checksum = secondChecksum)
+            val secondResult = awaitPublication { upload.camera(second, folderId, WorkBudget.UNLIMITED) { false } }
+            assertTrue(secondResult is ResumableResult.Complete)
+            val secondFile = (secondResult as ResumableResult.Complete).file
+            assertEquals(secondChecksum, secondFile.checksum)
+            assertTrue(saved.id != secondFile.id)
+            val secondDownload = request(http, baseUrl, "GET", "api/v1/files/${secondFile.id}/download", token = token)
+            assertEquals(200, secondDownload.code)
+            assertArrayEquals(bytes, secondDownload.body)
 
             val authClient = OkHttpClient.Builder().addInterceptor { chain ->
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $token").build())
@@ -182,13 +188,7 @@ class ResumableUploadS1SmokeTest {
             val video = file.copy(mediaStoreId = 43, uri = "content://media/external/video/media/43",
                 displayName = "a5-large.mp4", mimeType = "video/mp4", size = videoBytes.size.toLong(),
                 checksum = videoHash, collection = MediaCollection.VIDEO, dateTaken = 1_704_067_200_123L)
-            var videoResult: ResumableResult = ResumableResult.Retry
-            repeat(15) {
-                if (videoResult !is ResumableResult.Complete) {
-                    videoResult = videoUpload.camera(video, folderId, WorkBudget.UNLIMITED) { false }
-                    if (videoResult !is ResumableResult.Complete) kotlinx.coroutines.delay(1_000)
-                }
-            }
+            val videoResult = awaitPublication { videoUpload.camera(video, folderId, WorkBudget.UNLIMITED) { false } }
             assertTrue("A5 resumable result=$videoResult; log=${String(Files.readAllBytes(log)).takeLast(1000)}",
                 videoResult is ResumableResult.Complete)
             assertEquals("2024-01-01T00:00:00.123", (videoResult as ResumableResult.Complete).file.capturedAt)
@@ -210,13 +210,7 @@ class ResumableUploadS1SmokeTest {
             val manualJob = ManualUploadJob(UUID.randomUUID().toString(), baseUrl, account.accountId,
                 manualUri.toString(), "a4-manual.bin", manualBytes.size.toLong(), "application/octet-stream",
                 2, rootId, true, manualChecksum, UUID.randomUUID().toString(), status = ManualUploadJob.RUNNING, operationId = java.util.UUID.randomUUID().toString())
-            var manualResult: ResumableResult = ResumableResult.Retry
-            repeat(20) {
-                if (manualResult !is ResumableResult.Complete) {
-                    manualResult = upload.manual(manualJob, WorkBudget.UNLIMITED, { false }, { })
-                    if (manualResult !is ResumableResult.Complete) kotlinx.coroutines.delay(1_000)
-                }
-            }
+            val manualResult = awaitPublication { upload.manual(manualJob, WorkBudget.UNLIMITED, { false }, { }) }
             assertTrue("A4 result=$manualResult; log=${String(Files.readAllBytes(log)).takeLast(1000)}",
                 manualResult is ResumableResult.Complete)
             val manualFile = (manualResult as ResumableResult.Complete).file
@@ -231,6 +225,18 @@ class ResumableUploadS1SmokeTest {
             container?.let { commandOk("docker", "rm", "-f", it) }
             work.toFile().deleteRecursively()
         }
+    }
+
+    private suspend fun awaitPublication(transfer: suspend () -> ResumableResult): ResumableResult {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120)
+        var result: ResumableResult
+        do {
+            result = transfer()
+            if (result is ResumableResult.Complete) return result
+            if (result !is ResumableResult.Waiting && result != ResumableResult.Progress && result != ResumableResult.Retry) return result
+            kotlinx.coroutines.delay((result as? ResumableResult.Waiting)?.delayMs ?: 1_000)
+        } while (System.nanoTime() < deadline)
+        return result
     }
 
     private fun serverJar(): Path {

@@ -26,7 +26,7 @@ class ManualUploadGroupingTest {
     private val destination = UploadDestination(7, false, "Поездка", listOf(1, 4, 7))
 
     private inner class Fixture {
-        val name = "group-${UUID.randomUUID()}.db"
+        val name = "group-${UUID.randomUUID().toString().take(8)}.db"
         var db = AppDatabase.build(context, name)
         val account = MutableStateFlow<BackupAccount?>(alice)
         val released = mutableListOf<String>()

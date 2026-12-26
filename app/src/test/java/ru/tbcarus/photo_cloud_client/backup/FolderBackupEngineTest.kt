@@ -245,7 +245,8 @@ class FolderBackupEngineTest {
         val size = (SyncConfig.MULTIPART_MAX_BYTES + 1).toInt()
         val content = ByteArray(size) { (it % 251).toByte() }
         tree.file("large.bin", "x").bytes = content
-        tree.file("small.txt", "small")
+        tree.file("second.bin", "x").bytes = content
+        fake.finalizingNames += "large.bin"
         var largeOpens = 0
         tree.onOpen = { if (it.name == "large.bin") largeOpens++ }
         val service = Retrofit.Builder().baseUrl(server.url("/"))
@@ -260,18 +261,38 @@ class FolderBackupEngineTest {
             CameraUploadSource(context, mock(MediaStreamOpener::class.java)), wifi)
         uploader.safSource = SafUploadSource(db.backupSourceDao(), db.backupTreeDao(), tree, access, db)
         engine.resumableUpload = uploader
+        var now = 0L
+        uploader.wallTime = { now }
+        uploader.pollDelay = { now += it }
 
         assertTrue(run().retry)
         assertEquals(1, largeOpens)
         assertEquals(1, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).size)
+        val waiting = engine.run(WorkBudget.UNLIMITED, fullScan = false)!!
+        assertEquals(15_000L, waiting.waitingMs)
+        assertFalse(waiting.retry)
+        assertEquals(1, fake.sessionCreates.size)
+        assertNull(fake.fileAt(serverRoot, "second.bin"))
+        val chunks = fake.sessionPatches.toList()
+        val pause = ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause(ServerPreferences(context))
+        engine.backupPause = pause
+        uploader.backupPause = pause
+        pause.setPaused(true)
+        fake.finalizingNames.clear()
+        now = 25_000
+        engine.run(WorkBudget.UNLIMITED, fullScan = false)
+        assertEquals(chunks, fake.sessionPatches)
+        assertNull(fake.fileAt(serverRoot, "second.bin"))
+        pause.setPaused(false)
         val result = engine.run(WorkBudget.UNLIMITED, fullScan = false)!!
 
         assertFalse(result.retry)
         assertEquals(content.size, fake.fileAt(serverRoot, "large.bin")!!.bytes.size)
-        assertEquals("small", String(fake.fileAt(serverRoot, "small.txt")!!.bytes))
-        assertEquals(1, fake.sessionCreates.size)
-        assertEquals((0L until size.toLong() step SyncConfig.RESUMABLE_CHUNK_BYTES).toList(), fake.sessionPatches)
-        assertEquals(1 + fake.sessionPatches.size, largeOpens)
+        assertEquals(content.size, fake.fileAt(serverRoot, "second.bin")!!.bytes.size)
+        assertEquals(2, fake.sessionCreates.size)
+        val offsets = (0L until size.toLong() step SyncConfig.RESUMABLE_CHUNK_BYTES).toList()
+        assertEquals(offsets + offsets, fake.sessionPatches)
+        assertEquals(1 + offsets.size, largeOpens)
         assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
         assertTrue(db.backupTreeDao().files(sourceId).all { it.status == BackupFileStatus.SYNCED })
     }
@@ -430,6 +451,49 @@ class FolderBackupEngineTest {
         fake.folders.getValue(serverRoot).backupSource = uuid
         run()
         assertTrue(fake.uploads.isEmpty())
+    }
+
+    @Test fun waitingSourceDoesNotBlockAnotherSourceOrAdvanceItsOwnFifo() = runBlocking {
+        tree.file("first.bin", "x").reportedSize = SyncConfig.MULTIPART_MAX_BYTES + 1
+        tree.file("next.txt", "next")
+        val otherUuid = UUID.randomUUID().toString()
+        val otherRoot = fake.source("Other", otherUuid).id
+        val otherTree = FakeTree(context, "Other")
+        otherTree.file("small.txt", "small")
+        val otherId = addSource(otherTree, otherRoot, otherUuid, createdAt = 2)
+        val combined = object : ru.tbcarus.photo_cloud_client.transfer.LocalDocuments(context) {
+            fun pick(uri: android.net.Uri) = if (uri == otherTree.treeUri) otherTree else tree
+            override fun children(treeUri: android.net.Uri, parentId: String) = pick(treeUri).children(treeUri, parentId)
+            override fun stat(treeUri: android.net.Uri, documentId: String) = pick(treeUri).stat(treeUri, documentId)
+            override fun documentUri(treeUri: android.net.Uri, documentId: String) =
+                android.net.Uri.parse((if (treeUri == otherTree.treeUri) "other" else "main") + "|" + documentId)
+            override fun open(uri: android.net.Uri): java.io.InputStream {
+                val (which, id) = uri.toString().split('|', limit = 2)
+                val owner = if (which == "other") otherTree else tree
+                return owner.open(owner.documentUri(owner.treeUri, id))
+            }
+        }
+        var calls = 0
+        val resumable = mock(ResumableUpload::class.java) { invocation ->
+            when (invocation.method.name) {
+                "cleanupSaf" -> true
+                "savedSafChecksum" -> "a".repeat(64)
+                "saf" -> { calls++; ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(15_000) }
+                else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
+            }
+        }
+        engine = FolderBackupEngine(db.backupSourceDao(), db.backupTreeDao(), remote, combined, access, accounts)
+        engine.resumableUpload = resumable
+        val waiting = run()
+        assertEquals(15_000L, waiting.waitingMs)
+        assertFalse(waiting.retry)
+        assertEquals(1, calls)
+        assertEquals(listOf("small.txt"), fake.uploads)
+        assertEquals(BackupFileStatus.SYNCED, db.backupTreeDao().files(otherId).single().status)
+        assertTrue(db.backupTreeDao().files(sourceId).all { it.serverFileId == null && it.retryCount == 0 })
+        engine.run(WorkBudget.UNLIMITED, false)
+        assertEquals(2, calls)
+        assertEquals(listOf("small.txt"), fake.uploads)
     }
 
     @Test
