@@ -1731,14 +1731,7 @@ class LibraryViewModelTest {
         viewModel.confirmDelete()
         assertEquals("Папку изменяет только автоматическое резервирование", state.deletion!!.error)
 
-        // 5xx не повторяется сам, повтор — новым подтверждением пользователя.
-        repository.fail("deleteFile:10", LibraryResult.ServerError("Physical storage operation failed"))
-        viewModel.confirmDelete()
-        assertEquals("Ошибка сервера: Physical storage operation failed", state.deletion!!.error)
-        assertFalse(state.deletion!!.deleting)
-        assertFalse(state.deletion!!.unknownResult)
-
-        assertEquals(3, repository.calls.count { it == "deleteFile:10" })
+        assertEquals(2, repository.calls.count { it == "deleteFile:10" })
         assertEquals(version, state.contentVersion)
         assertEquals(listOf(10L), fileIds())
         assertEquals(listOf(alpha), state.folders)
@@ -1778,7 +1771,7 @@ class LibraryViewModelTest {
         val deletion = state.deletion!!
         assertTrue(deletion.unknownResult)
         assertFalse(deletion.deleting)
-        assertTrue(deletion.error!!.startsWith("Связь прервалась (timeout), результат неизвестен"))
+        assertTrue(deletion.error!!.contains("Результат удаления неизвестен"))
         assertEquals(version, state.contentVersion)
         assertEquals(listOf(nested), state.folders)
 
@@ -1793,6 +1786,63 @@ class LibraryViewModelTest {
         assertNull(state.notice)
         assertEquals(1, repository.calls.count { it.startsWith("deleteFolder") })
         assertEquals(listOf(root, alpha), state.path)
+    }
+
+    @Test
+    fun unknownDeleteRequiresRefreshAndNewConfirmationEvenWhenObjectStillExists() {
+        for (failure in listOf(LibraryResult.UnknownResult("HTTP 500"),
+            LibraryResult.UnknownResult("HTTP 503"), LibraryResult.NetworkError("lost response"))) {
+            repository.setFiles(root, 0, page(listOf(file(10))))
+            opened()
+            viewModel.startDelete(state.files.single())
+            val oldId = state.deletion!!.id
+            repository.fail("deleteFile:10", failure)
+            repository.calls.clear()
+            viewModel.confirmDelete()
+            assertTrue(state.deletion!!.unknownResult)
+            assertTrue(state.deletion!!.error!!.contains("Результат удаления неизвестен"))
+            assertNull(state.info)
+            viewModel.confirmDelete()
+            assertEquals(1, repository.calls.count { it == "deleteFile:10" })
+
+            repository.fail("files:1:0", LibraryResult.NetworkError("offline"))
+            viewModel.refreshAfterDelete()
+            assertNull(state.deletion)
+            assertTrue(state.status is LibraryStatus.Error)
+            viewModel.confirmDelete()
+            viewModel.startDelete(file(10))
+            assertNull(state.deletion)
+            repository.succeed("files:1:0")
+            viewModel.refresh()
+            assertEquals(listOf(10L), fileIds())
+            assertEquals(1, repository.calls.count { it == "deleteFile:10" })
+            viewModel.confirmDelete()
+            assertEquals(1, repository.calls.count { it == "deleteFile:10" })
+
+            // Cleaner мог ещё не завершить удаление: наличие строки не подтверждает прежний отказ.
+            viewModel.startDelete(state.files.single())
+            assertTrue(state.deletion!!.id > oldId)
+            repository.succeed("deleteFile:10")
+            viewModel.confirmDelete()
+            assertEquals(2, repository.calls.count { it == "deleteFile:10" })
+        }
+    }
+
+    @Test
+    fun closingUnknownDeletionRefreshesBeforeAnotherOperation() {
+        repository.setFiles(root, 0, page(listOf(file(10))))
+        opened()
+        viewModel.startDelete(state.files.single())
+        repository.fail("deleteFile:10", LibraryResult.UnknownResult("500"))
+        viewModel.confirmDelete()
+        repository.setFiles(root, 0, page(emptyList()))
+        repository.calls.clear()
+        viewModel.dismissDelete()
+        viewModel.confirmDelete()
+        assertNull(state.deletion)
+        assertTrue(state.files.isEmpty())
+        assertNull(state.info)
+        assertEquals(listOf("children:1", "files:1:0"), repository.calls)
     }
 
     @Test
@@ -2132,6 +2182,29 @@ class LibraryViewModelTest {
         assertEquals(1, repository.calls.count { it == "deleteFile:10" })
         assertEquals(1, repository.calls.count { it == "deleteFile:11" })
         assertTrue(repository.calls.none { it == "deleteFile:12" })
+    }
+
+    @Test
+    fun unknownBatchDeleteNeverResumesAfterFailedOrSuccessfulRefresh() {
+        for (failure in listOf(LibraryResult.UnknownResult("500"),
+            LibraryResult.UnknownResult("503"), LibraryResult.NetworkError("lost response"))) {
+            openAlphaWithFiles()
+            selectFiles(10, 11, 12)
+            viewModel.requestGroupDelete()
+            repository.fail("deleteFile:11", failure)
+            repository.calls.clear()
+            viewModel.confirmGroupDelete()
+            assertEquals(listOf(BatchOutcome.SUCCESS, BatchOutcome.UNKNOWN, BatchOutcome.NOT_PROCESSED), outcomes())
+            repository.fail("files:${alpha.id}:0", LibraryResult.NetworkError("offline"))
+            viewModel.refresh()
+            assertTrue(state.status is LibraryStatus.Error)
+            repository.succeed("files:${alpha.id}:0")
+            viewModel.refresh()
+            viewModel.confirmGroupDelete()
+            assertEquals(listOf(BatchOutcome.SUCCESS, BatchOutcome.UNKNOWN, BatchOutcome.NOT_PROCESSED), outcomes())
+            assertEquals(listOf("deleteFile:10", "deleteFile:11"), repository.calls.filter { it.startsWith("delete") })
+            viewModel.dismissBatch()
+        }
     }
 
     @Test

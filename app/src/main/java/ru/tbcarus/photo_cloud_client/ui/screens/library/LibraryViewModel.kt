@@ -1050,6 +1050,10 @@ class LibraryViewModel @Inject constructor(
 
     /** Пока запрос выполняется, диалог не закрывается: его итог должен дойти до списка. */
     fun dismissDelete() {
+        if (_uiState.value.deletion?.unknownResult == true) {
+            refreshAfterDelete()
+            return
+        }
         _uiState.update { if (it.deletion?.deleting == true) it else it.copy(deletion = null) }
     }
 
@@ -1079,7 +1083,7 @@ class LibraryViewModel @Inject constructor(
                     reloadParent(deletion.parent, notice = "«${deletion.target.name}» не найден: возможно, он уже удалён")
                 }
                 is LibraryResult.NetworkError -> markDeleteUnknown("Связь прервалась (${result.message})")
-                is LibraryResult.UnknownResult -> markDeleteUnknown("Ответ сервера не разобран (${result.message})")
+                is LibraryResult.UnknownResult -> markDeleteUnknown("Сервер не подтвердил результат (${result.message})")
                 is LibraryResult.Failure -> updateDeletion { it.copy(deleting = false, error = failureText(result)) }
             }
         }
@@ -1107,7 +1111,7 @@ class LibraryViewModel @Inject constructor(
         it.copy(
             deleting = false,
             unknownResult = true,
-            error = "$reason, результат неизвестен. Обновите папку, чтобы увидеть, удалён ли объект."
+            error = "Результат удаления неизвестен. $reason. Обновите каталог. Завершение удаления на сервере может занять время."
         )
     }
 
@@ -1279,7 +1283,7 @@ class LibraryViewModel @Inject constructor(
     private fun batchOutcome(kind: BatchKind, result: LibraryResult<*>): Pair<BatchOutcome, String?> = when (result) {
         is LibraryResult.Success -> BatchOutcome.SUCCESS to null
         is LibraryResult.NetworkError -> BatchOutcome.UNKNOWN to "Связь прервалась (${result.message})"
-        is LibraryResult.UnknownResult -> BatchOutcome.UNKNOWN to "Ответ сервера не разобран (${result.message})"
+        is LibraryResult.UnknownResult -> BatchOutcome.UNKNOWN to "Результат операции неизвестен (${result.message})"
         is LibraryResult.ServerError -> BatchOutcome.UNKNOWN to "Ошибка сервера (${result.message})"
         LibraryResult.Unauthorized -> BatchOutcome.FAILED to "Сервер отказал в доступе"
         LibraryResult.NotFound -> BatchOutcome.FAILED to

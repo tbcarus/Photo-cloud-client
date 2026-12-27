@@ -112,6 +112,26 @@ class ApiServiceFactory @Inject constructor(
         return build(baseUrl, guarded(authClient)).create(FileService::class.java)
     }
 
+    // DELETE библиотеки после неоднозначного ответа разрешает только чтение каталога, без автоповтора.
+    private fun libraryDeleteApi(): Retrofit {
+        val baseUrl = baseUrlProvider.baseUrl
+        check(baseUrl.isNotBlank()) { "Server URL is not configured" }
+        val client = authClient.newBuilder()
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                // OkHttp повторяет 503 с Retry-After: 0 даже при retryOnConnectionFailure(false).
+                if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+            }.build()
+        return build(baseUrl, guarded(client))
+    }
+
+    fun libraryDeleteFileService(): FileService = libraryDeleteApi().create(FileService::class.java)
+
+    fun libraryDeleteFolderService(): FolderService = libraryDeleteApi().create(FolderService::class.java)
+
     fun authFileService(network: Network): FileService {
         val baseUrl = baseUrlProvider.baseUrl
         check(baseUrl.isNotBlank()) { "Server URL is not configured" }

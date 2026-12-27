@@ -55,7 +55,7 @@ sealed interface LibraryResult<out T> {
     data object Managed : Failure
     /** 400: Server отклонил имя или операцию над объектом. */
     data class Rejected(val message: String) : Failure
-    /** Server ответил 2xx, но тело не разобрано: операция могла выполниться. Только для move и copy. */
+    /** Операция могла выполниться: неразобранный 2xx move/copy либо 5xx удаления. */
     data class UnknownResult(val message: String) : Failure
     /** 400 SHARE_RECIPIENT_UNAVAILABLE: выдача отклонена целиком; адрес → причина Server. */
     data class RecipientsRejected(val rejected: Map<String, String>) : Failure
@@ -122,12 +122,14 @@ open class LibraryRepository @Inject constructor(
 
     // Успех — любой 2xx: тело 204 не разбирается. 409 без FOLDER_MANAGED у удаления — не имя, а занятый объект.
     open suspend fun deleteFile(fileId: Long): LibraryResult<Unit> =
-        send(change = true, nameConflict = false, call = { apiServiceFactory.authFileService().deleteFile(fileId) }) {
+        send(change = true, nameConflict = false, uncertainDelete = true,
+            call = { apiServiceFactory.libraryDeleteFileService().deleteFile(fileId) }) {
             LibraryResult.Success(Unit)
         }
 
     open suspend fun deleteFolder(folderId: Long): LibraryResult<Unit> =
-        send(change = true, nameConflict = false, call = { apiServiceFactory.authFolderService().deleteFolder(folderId) }) {
+        send(change = true, nameConflict = false, uncertainDelete = true,
+            call = { apiServiceFactory.libraryDeleteFolderService().deleteFolder(folderId) }) {
             LibraryResult.Success(Unit)
         }
 
@@ -217,6 +219,7 @@ open class LibraryRepository @Inject constructor(
         change: Boolean = false,
         uncertainBody: Boolean = false,
         nameConflict: Boolean = true,
+        uncertainDelete: Boolean = false,
         call: () -> Call<T>,
         success: (T?) -> LibraryResult<R>
     ): LibraryResult<R> =
@@ -227,6 +230,7 @@ open class LibraryRepository @Inject constructor(
                     response.isSuccessful -> success(response.body())
                     response.code() == 401 || response.code() == 403 -> LibraryResult.Unauthorized
                     response.code() == 404 -> LibraryResult.NotFound
+                    uncertainDelete && response.code() in 500..599 -> LibraryResult.UnknownResult(ApiErrorParser.read(response).message)
                     else -> failure(response, change, nameConflict)
                 }
             } catch (e: CancellationException) {

@@ -1454,7 +1454,7 @@ private fun RelocationDialog(
  * повторного «Удалить» нет — только обновление каталога.
  */
 @Composable
-private fun DeleteDialog(deletion: Deletion, onConfirm: () -> Unit, onRefresh: () -> Unit, onDismiss: () -> Unit) {
+internal fun DeleteDialog(deletion: Deletion, onConfirm: () -> Unit, onRefresh: () -> Unit, onDismiss: () -> Unit) {
     val (title, question) = when (deletion.target) {
         is LibraryItem.File -> "Удалить файл?" to "Удалить файл «${deletion.target.name}»?"
         is LibraryItem.Folder ->
@@ -1501,8 +1501,8 @@ private fun DeleteDialog(deletion: Deletion, onConfirm: () -> Unit, onRefresh: (
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !deletion.deleting) {
-                Text(if (deletion.unknownResult) "Закрыть" else "Отмена")
+            if (!deletion.unknownResult) {
+                TextButton(onClick = onDismiss, enabled = !deletion.deleting) { Text("Отмена") }
             }
         }
     )

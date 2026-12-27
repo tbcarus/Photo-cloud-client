@@ -383,7 +383,34 @@ class LibraryRepositoryTest {
         // Занятый объект — не конфликт имени: показывается причина Server.
         assertEquals(LibraryResult.Rejected("Object is busy or not accessible, try again later"), repository.deleteFile(42))
         assertEquals(LibraryResult.NotFound, repository.deleteFile(42))
-        assertEquals(LibraryResult.ServerError("Physical storage operation failed"), repository.deleteFile(42))
+        assertEquals(LibraryResult.UnknownResult("Physical storage operation failed"), repository.deleteFile(42))
+    }
+
+    @Test
+    fun deleteServerErrorsAndLostResponsesAreNeverRetried() = runBlocking {
+        for (folder in listOf(false, true)) {
+            for (code in listOf(500, 503)) {
+                val before = server.requestCount
+                server.enqueue(json("""{"message":"uncertain"}""").setResponseCode(code).setHeader("Retry-After", "0"))
+                server.enqueue(MockResponse().setResponseCode(204))
+                val result = if (folder) repository.deleteFolder(3) else repository.deleteFile(42)
+                assertEquals(LibraryResult.UnknownResult("uncertain"), result)
+                assertEquals(before + 1, server.requestCount)
+                assertEquals("DELETE", server.takeRequest().method)
+                // Следующий ответ остаётся для независимого чтения, не для повторного DELETE.
+                repository.getChildren(1)
+                assertEquals("GET", server.takeRequest().method)
+            }
+            val before = server.requestCount
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(json("[]"))
+            val result = if (folder) repository.deleteFolder(3) else repository.deleteFile(42)
+            assertTrue(result is LibraryResult.NetworkError)
+            assertEquals(before + 1, server.requestCount)
+            assertEquals("DELETE", server.takeRequest().method)
+            repository.getChildren(1)
+            assertEquals("GET", server.takeRequest().method)
+        }
     }
 
     @Test
