@@ -263,13 +263,12 @@ class FolderBackupEngineTest {
         engine.resumableUpload = uploader
         var now = 0L
         uploader.wallTime = { now }
-        uploader.pollDelay = { now += it }
 
         assertTrue(run().retry)
         assertEquals(1, largeOpens)
         assertEquals(1, db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).size)
         val waiting = engine.run(WorkBudget.UNLIMITED, fullScan = false)!!
-        assertEquals(15_000L, waiting.waitingMs)
+        assertEquals(0L, waiting.waitingMs)
         assertFalse(waiting.retry)
         assertEquals(1, fake.sessionCreates.size)
         assertNull(fake.fileAt(serverRoot, "second.bin"))
@@ -280,6 +279,8 @@ class FolderBackupEngineTest {
         pause.setPaused(true)
         fake.finalizingNames.clear()
         now = 25_000
+        val pending = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        assertTrue(uploader.pollPublication(pending.clientRequestId, WorkBudget.UNLIMITED) is ru.tbcarus.photo_cloud_client.media.ResumableResult.Complete)
         engine.run(WorkBudget.UNLIMITED, fullScan = false)
         assertEquals(chunks, fake.sessionPatches)
         assertNull(fake.fileAt(serverRoot, "second.bin"))
@@ -380,6 +381,7 @@ class FolderBackupEngineTest {
 
         assertTrue(first.progress)
         assertTrue(first.remaining)
+        assertNull(first.waitingMs) // Исчерпан бюджет передачи: нужен её собственный следующий Worker.
         var continuations = 0
         while (true) {
             val next = engine.run(WorkBudget(SyncClock { now++ }, 12), fullScan = false)!!
@@ -478,14 +480,15 @@ class FolderBackupEngineTest {
             when (invocation.method.name) {
                 "cleanupSaf" -> true
                 "savedSafChecksum" -> "a".repeat(64)
-                "saf" -> { calls++; ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(15_000) }
+                "saf" -> { calls++; ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(0) }
+                "awaitingPublication" -> false
                 else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
             }
         }
         engine = FolderBackupEngine(db.backupSourceDao(), db.backupTreeDao(), remote, combined, access, accounts)
         engine.resumableUpload = resumable
         val waiting = run()
-        assertEquals(15_000L, waiting.waitingMs)
+        assertEquals(0L, waiting.waitingMs)
         assertFalse(waiting.retry)
         assertEquals(1, calls)
         assertEquals(listOf("small.txt"), fake.uploads)

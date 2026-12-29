@@ -592,9 +592,14 @@ class FolderBackupArchiveTest {
 
         fake.afterSessionCompleted = {}
         change(NAME, "new version")
-        // Отдельный экземпляр восстанавливает квитанцию DELETE 409 -> GET, до архивирования.
+        // Передающий cleanup больше не опрашивает публикацию; квитанцию восстанавливает общий опрос.
         engine = resumableEngine()
         assertTrue(engine.resumableUpload.cleanupSaf())
+        assertNull(row(NAME).serverFileId)
+        val awaiting = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
+        engine.resumableUpload.wallTime = { awaiting.nextPollAt }
+        assertTrue(engine.resumableUpload.pollPublication(awaiting.clientRequestId, WorkBudget.UNLIMITED) is
+            ru.tbcarus.photo_cloud_client.media.ResumableResult.Complete)
         assertEquals(old.id, row(NAME).serverFileId)
         assertEquals(old.checksum, row(NAME).syncedChecksum)
         assertEquals(BackupFileStatus.PENDING, row(NAME).status)

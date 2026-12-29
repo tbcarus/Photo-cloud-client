@@ -116,6 +116,10 @@ class FileUploadRepository @Inject constructor(
 
             var progressed = false
             for (file in batch) {
+                if (::resumableUpload.isInitialized && resumableUpload.awaitingPublication("CAMERA", file.uri)) {
+                    resumableUpload.recoverPublication()
+                    return UploadOutcome.Success(UploadResult(attempted, succeeded, failed, leftPending, rehashQueued, waitingMs = 0))
+                }
                 if (budget.isExhausted()) {
                     stopped = true
                     break
@@ -185,7 +189,10 @@ class FileUploadRepository @Inject constructor(
                                 return UploadOutcome.Error("Некорректная квитанция resumable upload", UploadResult(attempted, succeeded, failed, 1, rehashQueued))
                             }
                             if (accepted == file.checksum?.lowercase()) {
-                                if (mediaFileDao.markUploadedIfUnchanged(file.uri, id, file.checksum, file.size, file.lastModified) > 0) succeeded++
+                                if (mediaFileDao.acceptCameraReceipt(file, id) > 0 ||
+                                    mediaFileDao.getByUri(file.uri)?.let { it.status == MediaFileStatus.SYNCED &&
+                                        it.serverFileId == id && it.checksum == file.checksum &&
+                                        it.size == file.size && it.lastModified == file.lastModified } == true) succeeded++
                                 resumableUpload.forgetBySource(file)
                             } else {
                                 if (mediaFileDao.applyUploadMismatchIfUnchanged(file.uri, file.checksum, file.size, file.lastModified,

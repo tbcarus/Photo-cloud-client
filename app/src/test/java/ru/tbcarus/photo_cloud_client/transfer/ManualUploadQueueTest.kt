@@ -77,7 +77,7 @@ class ManualUploadQueueTest {
                 "content://test/$n.mp4", "$n.mp4", size, "video/mp4", 1, 7, false, checksum = checksum,
                 createdAt = n.toLong(), operationId = "pair") }
             db.manualUploadDao().insert(jobs)
-            assertEquals(ManualQueueRun.Continue(15_000), queue().runDetailed(WorkBudget.UNLIMITED))
+            assertEquals(ManualQueueRun.AwaitingPublication, queue().runDetailed(WorkBudget.UNLIMITED))
             assertEquals(listOf("job1"), calls)
             val requestId = db.manualUploadDao().get("job1")!!.sessionRequestId
             db.close()

@@ -11,8 +11,5 @@ internal object FinalizingPollPolicy {
             ?: (after + PERIOD_MS)
     }
 
-    fun isShort(start: Long?, due: Long): Boolean =
-        start != null && due <= start + earlyOffsetsMs.last()
-
     fun delayMs(due: Long, now: Long): Long = (due - now).coerceIn(0, PERIOD_MS)
 }

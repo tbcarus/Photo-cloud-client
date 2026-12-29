@@ -237,7 +237,6 @@ class UploadWorker @AssistedInject constructor(
         }
 
         upload?.waitingMs?.let {
-            syncScheduler.deferUpload(it)
             syncStatusStore.recordUploaderRun(problem = null, filesUploaded = filesUploaded)
             return Result.success(buildOutput(precheck, upload))
         }

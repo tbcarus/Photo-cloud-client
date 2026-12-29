@@ -146,13 +146,19 @@ open class FolderBackupEngine @Inject constructor(
         val ready = runs.any { hasWork(it) }
         val remaining = waitingMs != null || ready
         return FolderBackupRun(progress, remaining, retry = false,
-            waitingMs = if (ready && budget.isExhausted()) 0 else waitingMs)
+            waitingMs = if (ready && budget.isExhausted()) null else waitingMs)
     }
 
     private suspend fun hasWork(run: SourceRun): Boolean =
         tree.countFolderWork(run.source.id, run.generation) > 0 || tree.countToProcess(run.source.id) > 0
 
     private suspend fun turn(run: SourceRun, account: BackupAccount, fullScan: Boolean, budget: WorkBudget): Turn {
+        if (::resumableUpload.isInitialized &&
+            resumableUpload.awaitingPublication("SAF", backupSource = run.source.sourceUuid)) {
+            resumableUpload.recoverPublication()
+            waitingMs = 0
+            return Turn.WAITING
+        }
         if (::backupPause.isInitialized && backupPause.isPaused()) {
             val file = tree.filesToProcess(run.source.id, 1).firstOrNull() ?: return Turn.STOP
             if (!::resumableUpload.isInitialized || !resumableUpload.awaitingPublication("SAF", file.id.toString())) return Turn.STOP
@@ -497,16 +503,18 @@ open class FolderBackupEngine @Inject constructor(
                 is ResumableResult.Complete -> if (current.serverFileId == result.file.id)
                     uploaded(run, current, result.file) else Turn.PROGRESS
                 ResumableResult.Progress -> {
-                    tree.updateFile(current.copy(status = if (current.status == BackupFileStatus.UPLOADING)
-                        BackupFileStatus.PENDING else current.status))
+                    tree.requeueIfUnchanged(current)
                     Turn.PROGRESS
                 }
                 is ResumableResult.Waiting -> {
                     waitingMs = minOf(waitingMs ?: result.delayMs, result.delayMs)
-                    back(current, Turn.WAITING)
+                    tree.requeueIfUnchanged(current)
+                    Turn.WAITING
                 }
-                ResumableResult.Retry -> back(current, Turn.RETRY)
-                ResumableResult.SourceChanged -> back(current, Turn.RETRY)
+                ResumableResult.Retry, ResumableResult.SourceChanged -> {
+                    tree.requeueIfUnchanged(current)
+                    Turn.RETRY
+                }
                 ResumableResult.ChecksumMismatch -> finish(current, BackupFileStatus.FAILED, CHANGED_DURING_UPLOAD)
                 ResumableResult.ManagedTree -> back(current, recheck(run))
                 is ResumableResult.Failed -> if (result.detail == "DESTINATION_UNAVAILABLE")

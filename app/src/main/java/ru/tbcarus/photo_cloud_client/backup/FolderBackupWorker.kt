@@ -64,7 +64,6 @@ class FolderBackupWorker @AssistedInject constructor(
                 // Временная ошибка Server или сети: повтор WorkManager с backoff, продолжение не регистрируется.
                 run.retry -> Result.retry()
                 run.waitingMs != null -> {
-                    scheduler.deferRun(run.waitingMs)
                     Result.success(workDataOf(KEY_RESULT to "waiting"))
                 }
                 (run.progress || budget.isExhausted()) && run.remaining -> {

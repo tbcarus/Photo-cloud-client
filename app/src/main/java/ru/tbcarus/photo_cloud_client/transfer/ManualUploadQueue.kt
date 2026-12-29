@@ -33,6 +33,7 @@ import javax.inject.Singleton
 sealed interface ManualQueueRun {
     data object Done : ManualQueueRun
     data object Retry : ManualQueueRun
+    data object AwaitingPublication : ManualQueueRun
     data class Continue(val delayMs: Long = 0) : ManualQueueRun
 }
 
@@ -52,6 +53,7 @@ class ManualUploadQueue @Inject constructor(
     private val mutex = Mutex()
     private val enqueueMutex = Mutex()
     private var continuationDelay: Long? = null
+    private var publicationWaiting = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun enqueueInBackground(destination: UploadDestination, uris: List<Uri>) {
@@ -191,6 +193,8 @@ class ManualUploadQueue @Inject constructor(
 
     suspend fun runDetailed(budget: WorkBudget): ManualQueueRun = mutex.withLock {
         continuationDelay = null
+        publicationWaiting = false
+        resumable.recoverPublication()
         val account = accounts.current() ?: return@withLock ManualQueueRun.Done
         coroutineScope {
             val parent = currentCoroutineContext()
@@ -206,6 +210,7 @@ class ManualUploadQueue @Inject constructor(
                     continuationDelay = null
                     if (process(job, account, budget)) {
                         if (dao.next(account.serverUrl, account.accountId) == null) return@coroutineScope ManualQueueRun.Done
+                        if (publicationWaiting) return@coroutineScope ManualQueueRun.AwaitingPublication
                         return@coroutineScope continuationDelay?.let { ManualQueueRun.Continue(it) } ?: ManualQueueRun.Retry
                     }
                     if (++processed >= 20) break
@@ -218,6 +223,12 @@ class ManualUploadQueue @Inject constructor(
     }
 
     private suspend fun process(job: ManualUploadJob, account: BackupAccount, budget: WorkBudget): Boolean {
+        if (job.sessionRequestId?.let { resumable.manualRecord(it) }?.nextPollAt?.let { it != 0L } == true) {
+            if (job.status == ManualUploadJob.CANCEL_PENDING) resumable.requestManualCancel(job.sessionRequestId)
+            publicationWaiting = true
+            resumable.recoverPublication()
+            return true
+        }
         if (job.status == ManualUploadJob.CANCEL_PENDING) return cancelPending(job, budget)
         if (job.status == ManualUploadJob.RETRY_PENDING) {
             val requestId = job.sessionRequestId
@@ -226,7 +237,7 @@ class ManualUploadQueue @Inject constructor(
                     is ResumableResult.Complete -> { dao.setStatus(job.id, ManualUploadJob.COMPLETED); return false }
                     ResumableResult.Progress -> Unit
                     is ResumableResult.Waiting -> {
-                        continuationDelay = result.delayMs
+                        publicationWaiting = true
                         return true
                     }
                     else -> return true
@@ -322,7 +333,7 @@ class ManualUploadQueue @Inject constructor(
                 else { continuationDelay = 0; true }
             }
             is ResumableResult.Waiting -> {
-                continuationDelay = result.delayMs
+                publicationWaiting = true
                 true
             }
             ResumableResult.Retry -> {
@@ -417,7 +428,7 @@ class ManualUploadQueue @Inject constructor(
                 false
             }
             ResumableResult.Progress -> { dao.setStatus(job.id, ManualUploadJob.CANCELLED); false }
-            is ResumableResult.Waiting -> { continuationDelay = result.delayMs; true }
+            is ResumableResult.Waiting -> { publicationWaiting = true; true }
             else -> true
         }
     }

@@ -38,6 +38,18 @@ data class UploadSessionRecord(
 
 @Dao
 interface UploadSessionDao {
+    @Query("UPDATE upload_sessions SET nextPollAt = :at WHERE serverUrl = :serverUrl AND accountId = :accountId AND nextPollAt = -1")
+    suspend fun retryReconciliation(serverUrl: String, accountId: String, at: Long)
+
+    @Query("UPDATE upload_sessions SET serverSessionId = :sessionId WHERE clientRequestId = :requestId AND (serverSessionId IS NULL OR serverSessionId = :sessionId)")
+    suspend fun rememberServerId(requestId: String, sessionId: String)
+
+    @Query("SELECT * FROM upload_sessions WHERE nextPollAt != 0 ORDER BY nextPollAt, rowid")
+    fun observePublication(): kotlinx.coroutines.flow.Flow<List<UploadSessionRecord>>
+
+    @Query("SELECT * FROM upload_sessions WHERE serverUrl = :serverUrl AND accountId = :accountId AND nextPollAt > 0 ORDER BY nextPollAt, rowid")
+    suspend fun awaitingPublication(serverUrl: String, accountId: String): List<UploadSessionRecord>
+
     @Query("UPDATE upload_sessions SET nextPollAt = :at, finalizingStartedAt = :startedAt WHERE clientRequestId = :requestId")
     suspend fun schedulePoll(requestId: String, at: Long, startedAt: Long?)
 

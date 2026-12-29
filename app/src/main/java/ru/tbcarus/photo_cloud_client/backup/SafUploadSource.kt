@@ -32,34 +32,47 @@ class SafUploadSource @Inject constructor(
     }
 
     /** Квитанция относится к неизменной версии сессии, а не к текущим байтам SAF. */
-    suspend fun published(record: UploadSessionRecord, result: FileItemDto): Boolean = db.withTransaction {
-        // Повтор после commit не должен заново привязывать уже архивированную версию.
-        if (db.uploadSessionDao().get(record.clientRequestId) == null) return@withTransaction true
-        val file = record.sourceId.toLongOrNull()?.let { tree.file(it) }
-        val source = file?.let { sources.get(it.sourceId) }
-        val belongs = file != null && source != null &&
-            source.serverUrl == record.serverUrl && source.accountId == record.accountId &&
-            source.sourceUuid == record.backupSource && file.name == record.originalFilename &&
-            tree.folder(file.folderId)?.serverFolderId == record.folderId &&
-            documents.documentUri(Uri.parse(source.treeUri), file.documentId).toString() == record.uri
-        val valid = (result.id ?: 0) > 0 && result.folderId == record.folderId &&
-            result.originalFilename == record.originalFilename && result.size == record.size &&
-            result.checksum?.lowercase() == record.checksum && result.deletedAt == null
-        val alreadyLinked = file?.serverFileId == result.id && file?.syncedChecksum == record.checksum
-        val alreadyArchived = file?.archiveFileId == result.id && file?.archiveChecksum == record.checksum
-        if (!belongs || !valid || (file!!.serverFileId != null && !alreadyLinked && !alreadyArchived)) {
-            if (file != null) tree.updateFile(file.copy(status = BackupFileStatus.CONFLICT,
-                failureReason = PUBLICATION_CONFLICT, lastFailureAt = System.currentTimeMillis()))
-            else sources.publicationError(record.serverUrl, record.accountId, record.backupSource, PUBLICATION_CONFLICT)
-            return@withTransaction false
+    suspend fun published(record: UploadSessionRecord, result: FileItemDto): Boolean {
+        // stat не открывает байты и выполняется вне транзакции. Недоступность не мешает закрепить квитанцию.
+        val snapshot = record.sourceId.toLongOrNull()?.let { tree.file(it) }
+        val owner = snapshot?.let { sources.get(it.sourceId) }
+        val metadata = try {
+            if (snapshot != null && owner != null) documents.stat(Uri.parse(owner.treeUri), snapshot.documentId) else null
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        return db.withTransaction {
+            // Повтор после commit не должен заново привязывать уже архивированную версию.
+            val saved = db.uploadSessionDao().get(record.clientRequestId) ?: return@withTransaction true
+            if (saved.copy(nextPollAt = record.nextPollAt, finalizingStartedAt = record.finalizingStartedAt,
+                    cancelPending = record.cancelPending) != record) return@withTransaction false
+            val file = record.sourceId.toLongOrNull()?.let { tree.file(it) }
+            val source = file?.let { sources.get(it.sourceId) }
+            val belongs = file != null && source != null &&
+                source.serverUrl == record.serverUrl && source.accountId == record.accountId &&
+                source.sourceUuid == record.backupSource && file.name == record.originalFilename &&
+                tree.folder(file.folderId)?.serverFolderId == record.folderId &&
+                documents.documentUri(Uri.parse(source.treeUri), file.documentId).toString() == record.uri
+            val valid = (result.id ?: 0) > 0 && result.folderId == record.folderId &&
+                result.originalFilename == record.originalFilename && result.size == record.size &&
+                result.checksum?.lowercase() == record.checksum && result.deletedAt == null
+            val alreadyLinked = file?.serverFileId == result.id && file?.syncedChecksum == record.checksum
+            val alreadyArchived = file?.archiveFileId == result.id && file?.archiveChecksum == record.checksum
+            if (!belongs || !valid || (file!!.serverFileId != null && !alreadyLinked && !alreadyArchived)) {
+                if (file != null) tree.updateFile(file.copy(status = BackupFileStatus.CONFLICT,
+                    failureReason = PUBLICATION_CONFLICT, lastFailureAt = System.currentTimeMillis()))
+                else sources.publicationError(record.serverUrl, record.accountId, record.backupSource, PUBLICATION_CONFLICT)
+                return@withTransaction false
+            }
+            if (!alreadyArchived && (!alreadyLinked || file.status == BackupFileStatus.SYNCED)) {
+                val stable = file == snapshot && file.size == record.size &&
+                    (file.lastModified ?: 0) == record.lastModified && file.checksum == record.checksum &&
+                    metadata != null && metadata.size == record.size && (metadata.lastModified ?: 0) == record.lastModified
+                tree.updateFile(file.copy(serverFileId = result.id, syncedChecksum = record.checksum,
+                    status = if (stable) BackupFileStatus.SYNCED else BackupFileStatus.PENDING, failureReason = null,
+                    archiveName = null, archiveFileId = null, archiveChecksum = null))
+            }
+            db.uploadSessionDao().delete(record.clientRequestId)
+            true
         }
-        if (!alreadyArchived && (!alreadyLinked || file.status == BackupFileStatus.SYNCED)) {
-            tree.updateFile(file.copy(serverFileId = result.id, syncedChecksum = record.checksum,
-                status = BackupFileStatus.PENDING, failureReason = null,
-                archiveName = null, archiveFileId = null, archiveChecksum = null))
-        }
-        db.uploadSessionDao().delete(record.clientRequestId)
-        true
     }
 
     override suspend fun currentState(record: UploadSessionRecord): CameraSourceState {

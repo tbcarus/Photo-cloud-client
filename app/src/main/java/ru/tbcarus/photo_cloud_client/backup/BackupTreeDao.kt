@@ -77,6 +77,15 @@ interface BackupTreeDao {
     @Update
     suspend fun updateFile(file: BackupFile)
 
+    /** Передающий прогон не затирает квитанцию, которую уже закрепил независимый опрос. */
+    @Transaction
+    suspend fun requeueIfUnchanged(expected: BackupFile): Boolean {
+        if (file(expected.id) != expected) return false
+        if (expected.status == BackupFileStatus.UPLOADING)
+            updateFile(expected.copy(status = BackupFileStatus.PENDING))
+        return true
+    }
+
     @Query("SELECT * FROM backup_files WHERE id = :id")
     suspend fun file(id: Long): BackupFile?
 

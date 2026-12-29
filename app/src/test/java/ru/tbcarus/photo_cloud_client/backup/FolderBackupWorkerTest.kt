@@ -200,21 +200,13 @@ class FolderBackupWorkerTest {
         assertEquals(listOf(true, true), calls)
     }
 
-    @Test fun finalizingSchedulesOneDelayedSuccessorWithoutBackoff() = runBlocking {
-        engine.steps += { FolderBackupRun(false, true, false, 15_000) }
-        engine.steps += { FolderBackupRun(true, false, false) }
+    @Test fun finalizingReleasesTransferWorkerWithoutItsOwnContinuation() = runBlocking {
+        engine.steps += { FolderBackupRun(false, true, false, 0) }
         scheduler.enqueue()
-        awaitUntil { oneTime().size == 2 && oneTime().any { it.state == WorkInfo.State.SUCCEEDED } }
-        val pending = oneTime().single { !it.state.isFinished }
-        assertEquals(0, pending.runAttemptCount)
-        assertEquals(15_000L, pending.initialDelayMillis)
-        scheduler.deferRun(15_000)
-        scheduler.deferRun(15_000)
-        assertEquals(2, oneTime().size)
-        WorkManagerTestInitHelper.getTestDriver(context)!!.setInitialDelayMet(pending.id)
-        awaitUntil { oneTime().all { it.state.isFinished } }
-        assertEquals(listOf(true, false), calls)
-        assertTrue(oneTime().all { it.state == WorkInfo.State.SUCCEEDED && it.runAttemptCount == 1 })
+        awaitUntil { oneTime().singleOrNull()?.state == WorkInfo.State.SUCCEEDED }
+        assertEquals(listOf(true), calls)
+        assertEquals(1, oneTime().size)
+        assertEquals(1, oneTime().single().runAttemptCount)
     }
 
     private fun oneTime(): List<WorkInfo> = workManager.getWorkInfosForUniqueWork(FolderBackupScheduler.WORK_NAME).get()

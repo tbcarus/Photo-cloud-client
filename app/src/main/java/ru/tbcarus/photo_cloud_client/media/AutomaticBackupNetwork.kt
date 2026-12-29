@@ -32,6 +32,7 @@ open class AutomaticBackupNetwork @Inject constructor(
     private val folderScheduler: FolderBackupScheduler
 ) {
     @Inject lateinit var apiServices: ApiServiceFactory
+    @Inject lateinit var publicationScheduler: dagger.Lazy<PublicationScheduler>
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var started = false
 
@@ -54,6 +55,7 @@ open class AutomaticBackupNetwork @Inject constructor(
                     cameraScheduler.enqueueUpload()
                     folderScheduler.enqueue()
                 }
+                if (allowed && ::publicationScheduler.isInitialized) publicationScheduler.get().signal()
                 previous = allowed
             }
         }

@@ -28,6 +28,8 @@ class App : Application(), Configuration.Provider {
     @Inject
     lateinit var manualUploadScheduler: ManualUploadScheduler
 
+    @Inject lateinit var publicationScheduler: ru.tbcarus.photo_cloud_client.media.PublicationScheduler
+
     override fun onCreate() {
         // Hilt внедряет зависимости в super.onCreate(), до этого поля не инициализированы.
         super.onCreate()
@@ -37,6 +39,7 @@ class App : Application(), Configuration.Provider {
         folderBackupTrigger.start()
         automaticBackupNetwork.start()
         manualUploadScheduler.start()
+        publicationScheduler.start()
     }
 
     // HiltWorkerFactory нужен, чтобы WorkManager умел инжектить зависимости в @HiltWorker.
