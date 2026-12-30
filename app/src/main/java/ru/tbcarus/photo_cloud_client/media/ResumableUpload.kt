@@ -69,7 +69,7 @@ class ResumableUpload @Inject constructor(
     private suspend fun schedulePoll(record: UploadSessionRecord): UploadSessionRecord {
         val now = wallTime()
         // Записи П01 без начала ожидания сохраняют прежний редкий опрос.
-        val start = record.finalizingStartedAt ?: now.takeIf { record.nextPollAt == 0L }
+        val start = record.finalizingStartedAt ?: now.takeIf { !record.publicationOwned }
         val next = FinalizingPollPolicy.nextAt(start, now, record.nextPollAt)
         sessions.schedulePoll(record.clientRequestId, next, start)
         return record.copy(nextPollAt = next, finalizingStartedAt = start)
@@ -77,22 +77,36 @@ class ResumableUpload @Inject constructor(
 
     private suspend fun handoff(record: UploadSessionRecord): ResumableResult.Waiting {
         record.serverSessionId?.let { sessions.rememberServerId(record.clientRequestId, it) }
-        if (record.nextPollAt == 0L) sessions.schedulePoll(record.clientRequestId,
+        if (!record.publicationOwned) sessions.schedulePoll(record.clientRequestId,
             wallTime().coerceAtLeast(1), wallTime())
         if (::publicationScheduler.isInitialized) publicationScheduler.signal()
         return ResumableResult.Waiting(0)
     }
 
     suspend fun recoverPublication() {
-        accounts.current()?.let { sessions.retryReconciliation(it.serverUrl, it.accountId, wallTime().coerceAtLeast(1)) }
         if (::publicationScheduler.isInitialized) publicationScheduler.signal()
+    }
+
+    /** Отложенные исходы проверяются один раз на внешний запуск, без возврата в активный лимит. */
+    suspend fun reconcileDeferred(kind: String, budget: WorkBudget) {
+        val account = accounts.current() ?: return
+        for (saved in sessions.forAccount(account.serverUrl, account.accountId)) {
+            if (saved.sourceKind != kind || !saved.reconciliationDeferred || budget.isExhausted()) continue
+            UploadSessionLocks.withSession(saved.clientRequestId) {
+                val record = sessions.get(saved.clientRequestId) ?: return@withSession
+                if (!record.reconciliationDeferred || accounts.current() != account) return@withSession
+                try { reconcilePublication(record, budget) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* Сверка остаётся отложенной, UUID сохраняется. */ }
+            }
+        }
     }
 
     /** Единственный путь GET после передачи ответственности, без открытия байтов и повторного hash. */
     internal suspend fun pollPublication(requestId: String, budget: WorkBudget): ResumableResult =
         UploadSessionLocks.withSession(requestId) {
             var record = sessions.get(requestId) ?: return@withSession ResumableResult.Progress
-            if (record.nextPollAt <= 0 || record.nextPollAt > wallTime() || budget.isExhausted())
+            if (!record.activePublication || record.nextPollAt > wallTime() || budget.isExhausted())
                 return@withSession ResumableResult.Waiting(FinalizingPollPolicy.delayMs(record.nextPollAt, wallTime()))
             val account = BackupAccount(record.serverUrl, record.accountId)
             if (accounts.current() != account) return@withSession ResumableResult.Retry
@@ -117,7 +131,7 @@ class ResumableUpload @Inject constructor(
                             else retryPublication(record)
                         } else {
                             // complete не был принят. Следующий передающий прогон сверит offset тем же UUID.
-                            sessions.schedulePoll(requestId, 0, null)
+                            sessions.schedulePoll(requestId, PublicationState.TRANSFERRING, null)
                             ResumableResult.Progress
                         }
                     }
@@ -136,7 +150,8 @@ class ResumableUpload @Inject constructor(
 
     private suspend fun retryPublication(record: UploadSessionRecord): ResumableResult {
         // Сетевой сбой/UPLOAD_BUSY не расходует быстрые целевые интервалы других сессий.
-        sessions.deferPoll(record.clientRequestId, wallTime() + androidx.work.WorkRequest.DEFAULT_BACKOFF_DELAY_MILLIS)
+        if (record.activePublication)
+            sessions.deferPoll(record.clientRequestId, wallTime() + androidx.work.WorkRequest.DEFAULT_BACKOFF_DELAY_MILLIS)
         return ResumableResult.Retry
     }
 
@@ -150,7 +165,7 @@ class ResumableUpload @Inject constructor(
             else -> false
         }
         if (!applied && record.sourceKind == "SAF" && safSource.publicationBlocked(record)) {
-            sessions.deferPoll(record.clientRequestId, -1)
+            sessions.deferPoll(record.clientRequestId, PublicationState.DEFERRED)
             return ResumableResult.Failed(FailureReason.HTTP_409, SafUploadSource.PUBLICATION_CONFLICT)
         }
         return if (applied) ResumableResult.Complete(file) else retryPublication(record)
@@ -181,14 +196,15 @@ class ResumableUpload @Inject constructor(
         } else if (state == "FAILED") {
             // Терминальную ошибку разбирает прежняя очередь: Q-02 Camera и сверка назначения SAF.
             // UUID сохраняется; следующий прогон прочитает ошибку, а не повторит принятые байты.
-            sessions.schedulePoll(record.clientRequestId, 0, null)
+            sessions.schedulePoll(record.clientRequestId, PublicationState.TRANSFERRING, null)
             return ResumableResult.Failed(FailureReason.HTTP_409, error)
         } else sessions.delete(record.clientRequestId)
         return ResumableResult.Progress
     }
 
     /** 404 сессии не разрешает повтор байтов. Сверяем назначение по правилам исходной очереди. */
-    private suspend fun reconcilePublication(record: UploadSessionRecord, budget: WorkBudget): ResumableResult {
+    private suspend fun reconcilePublication(record: UploadSessionRecord, budget: WorkBudget,
+                                             retryAbsent: Boolean = false): ResumableResult {
         val candidates = mutableListOf<FileItemDto>()
         var page = 0
         while (!budget.isExhausted()) {
@@ -199,6 +215,7 @@ class ResumableUpload @Inject constructor(
                 val result = backupRemote.files(record.folderId, page++)
                 (result as? ru.tbcarus.photo_cloud_client.backup.BackupResult.Ok)?.value
             } ?: return retryPublication(record)
+            if (accounts.current() != BackupAccount(record.serverUrl, record.accountId)) return ResumableResult.Retry
             candidates += listing.items.orEmpty().filter { it.deletedAt == null && it.folderId == record.folderId &&
                 if (record.sourceKind == "CAMERA") it.checksum.equals(record.checksum, ignoreCase = true)
                 else it.originalFilename.equals(record.originalFilename, ignoreCase = true) }
@@ -222,20 +239,48 @@ class ResumableUpload @Inject constructor(
                     ?: return retryPublication(record)
                 children.any { it.name.equals(record.originalFilename, ignoreCase = true) }
             }
-            val detail = if (candidates.isNotEmpty() || folderConflict) "PUBLICATION_DESTINATION_CONFLICT"
-                else "PUBLICATION_NOT_FOUND: API не доказывает отсутствие отложенной публикации"
+            if (accounts.current() != BackupAccount(record.serverUrl, record.accountId)) return ResumableResult.Retry
+            // Повтор — отдельное явное действие: сначала полный просмотр, только затем проверка версии источника.
+            if (retryAbsent && candidates.isEmpty() && !folderConflict) {
+                val bytes = when (record.sourceKind) {
+                    "CAMERA" -> source
+                    "SAF" -> safSource
+                    "MANUAL" -> manualSource
+                    else -> return ResumableResult.Retry
+                }
+                if (bytes.currentState(record) != CameraSourceState.Current) return ResumableResult.SourceChanged
+                if (::publicationReceipt.isInitialized && publicationReceipt.requeue(record)) {
+                    publicationReceipt.wake(record, false)
+                    return ResumableResult.Progress
+                }
+                return ResumableResult.Retry
+            }
+            val detail = if (candidates.isNotEmpty() || folderConflict) "PUBLICATION_DESTINATION_CONFLICT: Конфликт содержимого"
+                else "PUBLICATION_NOT_FOUND: Результат загрузки неизвестен"
             if (::publicationReceipt.isInitialized) publicationReceipt.unresolved(record, detail)
-            else sessions.deferPoll(record.clientRequestId, -1)
+            else sessions.deferPoll(record.clientRequestId, PublicationState.DEFERRED)
+            if (record.activePublication && ::publicationReceipt.isInitialized) publicationReceipt.wake(record, false)
             return ResumableResult.Waiting(0)
         }
         return retryPublication(record)
+    }
+
+    /** Явный повтор никогда не активирует отложенное ожидание и не отправляет байты из UI. */
+    suspend fun retryUnresolved(requestId: String): ResumableResult = UploadSessionLocks.withSession(requestId) {
+        val record = sessions.get(requestId) ?: return@withSession ResumableResult.Progress
+        if (!record.reconciliationDeferred || accounts.current() != BackupAccount(record.serverUrl, record.accountId))
+            return@withSession ResumableResult.Retry
+        try {
+            reconcilePublication(record, WorkBudget(SyncClock.SYSTEM), retryAbsent = true)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { ResumableResult.Retry }
     }
 
     suspend fun awaitingPublication(kind: String, sourceId: String? = null, backupSource: String? = null): Boolean {
         val account = accounts.current() ?: return false
         return sessions.forAccount(account.serverUrl, account.accountId).any {
             it.sourceKind == kind && (sourceId == null || it.sourceId == sourceId) &&
-                (backupSource == null || it.backupSource == backupSource) && it.nextPollAt != 0L
+                (backupSource == null || it.backupSource == backupSource) && it.publicationOwned
         }
     }
 
@@ -319,7 +364,7 @@ class ResumableUpload @Inject constructor(
         if (accounts.current() != account) return ResumableResult.Retry
         return try {
             sessions.requestCancel(requestId)
-            if (record.nextPollAt != 0L) return handoff(record)
+            if (record.publicationOwned) return handoff(record)
             while (true) {
                 currentCoroutineContext().ensureActive()
                 if (budget.isExhausted()) return ResumableResult.Waiting(0)
@@ -365,8 +410,9 @@ class ResumableUpload @Inject constructor(
     /** Сохраняет записи удалённых/изменённых файлов до подтверждённой отмены на том же Server и аккаунте. */
     suspend fun cleanupOrphans(budget: WorkBudget = WorkBudget.UNLIMITED): Boolean {
         val account = accounts.current() ?: return false
+        reconcileDeferred("CAMERA", budget)
         for (record in sessions.forAccount(account.serverUrl, account.accountId).filter { it.sourceKind == "CAMERA" }) {
-            if (record.nextPollAt != 0L) { recoverPublication(); continue }
+            if (record.publicationOwned) { recoverPublication(); continue }
             if (budget.isExhausted()) return false
             val file = mediaFiles.getByUri(record.sourceId)
             val state = source.state(record)
@@ -390,7 +436,7 @@ class ResumableUpload @Inject constructor(
         val sourceId = file.uri
         val originalMode = file.collection == MediaCollection.IMAGE && source.originalMode()
         val records = sessions.forSource(account.serverUrl, account.accountId, "CAMERA", sourceId)
-        records.firstOrNull { it.nextPollAt != 0L }?.let { return handoff(it) }
+        records.firstOrNull { it.publicationOwned }?.let { return handoff(it) }
         for (old in records) {
             if (old.cancelPending || old.uri != file.uri || old.folderId != folderId ||
                 old.originalFilename != file.displayName.ifBlank { "file_${file.mediaStoreId}" } ||
@@ -428,7 +474,7 @@ class ResumableUpload @Inject constructor(
         if (!::safSource.isInitialized) return true
         val account = accounts.current() ?: return false
         for (record in sessions.forAccount(account.serverUrl, account.accountId).filter { it.sourceKind == "SAF" }) {
-            if (record.nextPollAt != 0L) { recoverPublication(); continue }
+            if (record.publicationOwned) { recoverPublication(); continue }
             if (budget.isExhausted()) return false
             if (safSource.publicationBlocked(record)) continue
             val state = safSource.currentState(record)
@@ -446,7 +492,7 @@ class ResumableUpload @Inject constructor(
         val account = accounts.current() ?: return ResumableResult.Retry
         val checksum = file.checksum?.lowercase() ?: return ResumableResult.SourceChanged
         val records = sessions.forSource(account.serverUrl, account.accountId, "SAF", file.id.toString())
-        records.firstOrNull { it.nextPollAt != 0L }?.let { return handoff(it) }
+        records.firstOrNull { it.publicationOwned }?.let { return handoff(it) }
         for (old in records) {
             if (old.cancelPending || old.backupSource != sourceUuid || old.uri != uri || old.folderId != folderId ||
                 old.originalFilename != file.name || old.size != file.size || old.lastModified != (file.lastModified ?: 0L) ||
@@ -487,12 +533,12 @@ class ResumableUpload @Inject constructor(
                                        budget: WorkBudget, isPaused: suspend () -> Boolean,
                                        onOffset: suspend (Long) -> Unit): ResumableResult {
         var record = sessions.get(initial.clientRequestId) ?: return ResumableResult.Progress
-        var admitted = record.sourceKind == "MANUAL" || record.nextPollAt > 0
+        var admitted = record.sourceKind == "MANUAL" || record.activePublication
         var lastConflictOffset: Long? = null
         fun pending() = ResumableResult.Retry
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (record.nextPollAt != 0L) return handoff(record)
+            if (record.publicationOwned) return handoff(record)
             if (budget.isExhausted()) return ResumableResult.Progress
             when (bytes.currentState(record)) {
                 CameraSourceState.Missing, CameraSourceState.Changed -> {
@@ -570,7 +616,8 @@ class ResumableUpload @Inject constructor(
             val offset = remote.confirmedOffset!!
             currentCoroutineContext().ensureActive()
             if (budget.isExhausted()) return ResumableResult.Progress
-            if (isPaused()) return ResumableResult.Progress
+            // Q-01 и общая пауза запрещают следующий файл; начатый файл заканчивается.
+            if (record.sourceKind != "CAMERA" && isPaused()) return ResumableResult.Progress
             if (offset == record.size) {
                 // Записываем неоднозначный исход ДО complete: остановка на любом await сохраняет UUID.
                 handoff(record)
@@ -645,7 +692,7 @@ class ResumableUpload @Inject constructor(
 
     private suspend fun cancelLocked(initial: UploadSessionRecord, account: BackupAccount, budget: WorkBudget = WorkBudget.UNLIMITED): Boolean {
         var record = initial
-        if (record.nextPollAt != 0L) { handoff(record); return false }
+        if (record.publicationOwned) { handoff(record); return false }
         if (record.sourceKind == "MANUAL") return when (cancelManualLocked(record.clientRequestId, budget)) {
             is ResumableResult.Complete, ResumableResult.Progress -> true
             else -> false

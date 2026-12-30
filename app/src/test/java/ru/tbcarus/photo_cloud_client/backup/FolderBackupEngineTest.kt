@@ -270,8 +270,9 @@ class FolderBackupEngineTest {
         val waiting = engine.run(WorkBudget.UNLIMITED, fullScan = false)!!
         assertEquals(0L, waiting.waitingMs)
         assertFalse(waiting.retry)
-        assertEquals(1, fake.sessionCreates.size)
-        assertNull(fake.fileAt(serverRoot, "second.bin"))
+        assertEquals(2, fake.sessionCreates.size)
+        assertNotNull(fake.fileAt(serverRoot, "second.bin"))
+        tree.file("third.txt", "third")
         val chunks = fake.sessionPatches.toList()
         val pause = ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause(ServerPreferences(context))
         engine.backupPause = pause
@@ -281,11 +282,12 @@ class FolderBackupEngineTest {
         now = 25_000
         val pending = db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).single()
         assertTrue(uploader.pollPublication(pending.clientRequestId, WorkBudget.UNLIMITED) is ru.tbcarus.photo_cloud_client.media.ResumableResult.Complete)
-        engine.run(WorkBudget.UNLIMITED, fullScan = false)
+        engine.run(WorkBudget.UNLIMITED, fullScan = true)
         assertEquals(chunks, fake.sessionPatches)
-        assertNull(fake.fileAt(serverRoot, "second.bin"))
+        assertNull(fake.fileAt(serverRoot, "third.txt"))
         pause.setPaused(false)
-        val result = engine.run(WorkBudget.UNLIMITED, fullScan = false)!!
+        val result = engine.run(WorkBudget.UNLIMITED, fullScan = true)!!
+        assertNotNull(fake.fileAt(serverRoot, "third.txt"))
 
         assertFalse(result.retry)
         assertEquals(content.size, fake.fileAt(serverRoot, "large.bin")!!.bytes.size)
@@ -455,7 +457,7 @@ class FolderBackupEngineTest {
         assertTrue(fake.uploads.isEmpty())
     }
 
-    @Test fun waitingSourceDoesNotBlockAnotherSourceOrAdvanceItsOwnFifo() = runBlocking {
+    @Test fun waitingFileAllowsIndependentFileInSameSourceAndOtherSource() = runBlocking {
         tree.file("first.bin", "x").reportedSize = SyncConfig.MULTIPART_MAX_BYTES + 1
         tree.file("next.txt", "next")
         val otherUuid = UUID.randomUUID().toString()
@@ -480,7 +482,17 @@ class FolderBackupEngineTest {
             when (invocation.method.name) {
                 "cleanupSaf" -> true
                 "savedSafChecksum" -> "a".repeat(64)
-                "saf" -> { calls++; ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(0) }
+                "saf" -> {
+                    calls++
+                    val file = invocation.arguments[0] as BackupFile
+                    runBlocking {
+                        db.uploadSessionDao().insert(ru.tbcarus.photo_cloud_client.media.UploadSessionRecord(
+                            "waiting-saf", account.serverUrl, account.accountId, "SAF", file.id.toString(),
+                            invocation.arguments[2] as String, serverRoot, file.name, file.size!!,
+                            file.lastModified ?: 0, false, file.checksum!!, nextPollAt = 1, backupSource = uuid))
+                    }
+                    ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(0)
+                }
                 "awaitingPublication" -> false
                 else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
             }
@@ -491,12 +503,14 @@ class FolderBackupEngineTest {
         assertEquals(0L, waiting.waitingMs)
         assertFalse(waiting.retry)
         assertEquals(1, calls)
-        assertEquals(listOf("small.txt"), fake.uploads)
+        assertEquals(listOf("small.txt", "next.txt"), fake.uploads)
         assertEquals(BackupFileStatus.SYNCED, db.backupTreeDao().files(otherId).single().status)
-        assertTrue(db.backupTreeDao().files(sourceId).all { it.serverFileId == null && it.retryCount == 0 })
+        assertTrue(db.backupTreeDao().files(sourceId).all { it.retryCount == 0 })
+        assertEquals(BackupFileStatus.SYNCED, db.backupTreeDao().files(sourceId).single { it.name == "next.txt" }.status)
+        assertEquals(1, db.uploadSessionDao().countActivePublications())
         engine.run(WorkBudget.UNLIMITED, false)
-        assertEquals(2, calls)
-        assertEquals(listOf("small.txt"), fake.uploads)
+        assertEquals(1, calls)
+        assertEquals(listOf("small.txt", "next.txt"), fake.uploads)
     }
 
     @Test

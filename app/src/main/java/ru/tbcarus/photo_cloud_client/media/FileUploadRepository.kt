@@ -50,6 +50,9 @@ class FileUploadRepository @Inject constructor(
     @ApplicationContext @Inject lateinit var appContext: Context
     @Inject lateinit var automaticBackupNetwork: AutomaticBackupNetwork
 
+    /** Общий для Camera, SAF и Library допуск целого файла. */
+    @Inject lateinit var admission: UploadAdmission
+
     private val mutex = Mutex()
 
     private companion object {
@@ -118,7 +121,7 @@ class FileUploadRepository @Inject constructor(
             for (file in batch) {
                 if (::resumableUpload.isInitialized && resumableUpload.awaitingPublication("CAMERA", file.uri)) {
                     resumableUpload.recoverPublication()
-                    return UploadOutcome.Success(UploadResult(attempted, succeeded, failed, leftPending, rehashQueued, waitingMs = 0))
+                    continue
                 }
                 if (budget.isExhausted()) {
                     stopped = true
@@ -168,6 +171,13 @@ class FileUploadRepository @Inject constructor(
                     continue
                 }
 
+                // Право действует до результата всего файла; ожидание очереди не занимает канал.
+                val lease = if (::admission.isInitialized) admission.acquire(UploadQueue.CAMERA, budget) {
+                    !isPaused() && (!::backupPause.isInitialized || !backupPause.isPaused()) &&
+                        (!::automaticBackupNetwork.isInitialized || automaticBackupNetwork.current() != null)
+                } ?: return UploadOutcome.Success(UploadResult(attempted, succeeded, failed, 0, rehashQueued,
+                    waitingMs = if (budget.isExhausted()) null else 0)) else null
+                try {
                 // Строку мог сбросить Поставщик после выборки — тогда этот файл в текущем прогоне не отправляем.
                 if (mediaFileDao.updateStatusIfUnchanged(file, MediaFileStatus.PENDING_UPLOAD, MediaFileStatus.UPLOADING) == 0) {
                     continue
@@ -213,7 +223,8 @@ class FileUploadRepository @Inject constructor(
                         }
                         is ResumableResult.Waiting -> {
                             mediaFileDao.updateStatusIfUnchanged(file, MediaFileStatus.UPLOADING, MediaFileStatus.PENDING_UPLOAD)
-                            return UploadOutcome.Success(UploadResult(attempted, succeeded, failed, 0, rehashQueued, outcome.delayMs))
+                            // Следующий независимый файл допустим, пока общий лимит ожиданий не заполнен.
+                            continue
                         }
                         ResumableResult.Progress -> {
                             mediaFileDao.updateStatusIfUnchanged(file, MediaFileStatus.UPLOADING, MediaFileStatus.PENDING_UPLOAD)
@@ -301,6 +312,7 @@ class FileUploadRepository @Inject constructor(
                         )
                     }
                 }
+                } finally { lease?.release() }
             }
             // Ни одна строка не взята в работу (все изменились параллельно) — остаток обработает следующий прогон.
             if (!progressed) break

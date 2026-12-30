@@ -168,6 +168,8 @@ interface MediaFileDao {
             lastFailureAt = NULL,
             uploadMismatchCount = 0
         WHERE status = 'FAILED'
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'CAMERA'
+              AND s.sourceId = media_files.uri AND s.nextPollAt != ${PublicationState.TRANSFERRING})
     """)
     suspend fun resetAllFailedForManualRetry(): Int
 
@@ -307,8 +309,10 @@ interface MediaFileDao {
      */
     @Query("""
         SELECT COUNT(*) FROM media_files
-        WHERE (status = 'CHECKSUM_READY' AND checksum IS NOT NULL)
-           OR status IN ('PENDING_UPLOAD', 'UPLOADING')
+        WHERE ((status = 'CHECKSUM_READY' AND checksum IS NOT NULL)
+           OR status IN ('PENDING_UPLOAD', 'UPLOADING'))
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'CAMERA'
+              AND s.sourceId = media_files.uri AND s.nextPollAt != ${PublicationState.TRANSFERRING})
     """)
     suspend fun countReadyForUpload(): Int
 
@@ -332,6 +336,8 @@ interface MediaFileDao {
           AND status = 'FAILED'
           AND size = :size
           AND lastModified = :lastModified
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'CAMERA'
+              AND s.sourceId = media_files.uri AND s.nextPollAt != ${PublicationState.TRANSFERRING})
     """)
     suspend fun resetFailedForManualRetryIfUnchanged(uri: String, size: Long, lastModified: Long): Int
 
@@ -355,6 +361,8 @@ interface MediaFileDao {
     @Query("""
         SELECT * FROM media_files WHERE status = :status
           AND ((collection = 'IMAGE' AND :imagesAllowed) OR (collection = 'VIDEO' AND :videosAllowed))
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'CAMERA'
+              AND s.sourceId = media_files.uri AND s.nextPollAt != ${PublicationState.TRANSFERRING})
         ORDER BY mediaStoreId ASC, uri ASC LIMIT :limit
     """)
     suspend fun getReadableByStatusInIdOrder(status: MediaFileStatus, limit: Int,
@@ -393,6 +401,8 @@ interface MediaFileDao {
         SELECT * FROM media_files
         WHERE status = :status AND checksum IS NOT NULL
           AND ((collection = 'IMAGE' AND :imagesAllowed) OR (collection = 'VIDEO' AND :videosAllowed))
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'CAMERA'
+              AND s.sourceId = media_files.uri AND s.nextPollAt != ${PublicationState.TRANSFERRING})
         ORDER BY mediaStoreId ASC, uri ASC LIMIT :limit
     """)
     suspend fun getReadableByStatusWithChecksumOnce(

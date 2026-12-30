@@ -255,6 +255,8 @@ class ResumableUploadS1SmokeTest {
     }
 
     private fun serverJar(): Path {
+        // Стенд может собирать точный HEAD Server в отдельной копии, не меняя рабочий репозиторий.
+        System.getenv("PHOTO_CLOUD_A1_S1_JAR")?.let { return Path.of(it) }
         val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath()
         return listOf(cwd.resolve("../PhotoCloudServer"), cwd.resolve("../../PhotoCloudServer"))
             .map { it.resolve("build/libs/photo-cloud-server-0.0.1-SNAPSHOT.jar").normalize() }

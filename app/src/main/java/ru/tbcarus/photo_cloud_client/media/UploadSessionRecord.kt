@@ -32,22 +32,38 @@ data class UploadSessionRecord(
     val collection: MediaCollection = MediaCollection.IMAGE,
     val backupSource: String? = null,
     val capturedAt: String? = null,
-    @androidx.room.ColumnInfo(defaultValue = "0") val nextPollAt: Long = 0,
+    /** Ответственный: 0 — передающая очередь; >0 — срок GET в мс Unix; -1 — отложенная сверка. */
+    @androidx.room.ColumnInfo(defaultValue = "0") val nextPollAt: Long = PublicationState.TRANSFERRING,
     val finalizingStartedAt: Long? = null
 )
 
+/** Байты больше не принадлежат передающему Worker, включая отложенные спорные исходы. */
+val UploadSessionRecord.publicationOwned: Boolean get() = nextPollAt != PublicationState.TRANSFERRING
+/** Только эти UUID занимают общий лимит ожиданий публикации. */
+val UploadSessionRecord.activePublication: Boolean get() = nextPollAt > PublicationState.TRANSFERRING
+/** После полной сверки нет подтверждённой копии; новые байты требуют явного повтора. */
+val UploadSessionRecord.reconciliationDeferred: Boolean get() = nextPollAt == PublicationState.DEFERRED
+
+/** Устойчивые обозначения Room 19; положительные значения остаются сроками GET. */
+object PublicationState {
+    /** Передающая очередь отвечает за сессию до возможного complete. */
+    const val TRANSFERRING = 0L
+    /** Сверка отложена без занятия активного места; UUID сохраняется. */
+    const val DEFERRED = -1L
+}
+
 @Dao
 interface UploadSessionDao {
-    @Query("UPDATE upload_sessions SET nextPollAt = :at WHERE serverUrl = :serverUrl AND accountId = :accountId AND nextPollAt = -1")
-    suspend fun retryReconciliation(serverUrl: String, accountId: String, at: Long)
-
+    /** Все аккаунты телефона: потеря доступа сама по себе место ожидания не освобождает. */
+    @Query("SELECT COUNT(*) FROM upload_sessions WHERE nextPollAt > " + PublicationState.TRANSFERRING)
+    suspend fun countActivePublications(): Int
     @Query("UPDATE upload_sessions SET serverSessionId = :sessionId WHERE clientRequestId = :requestId AND (serverSessionId IS NULL OR serverSessionId = :sessionId)")
     suspend fun rememberServerId(requestId: String, sessionId: String)
 
-    @Query("SELECT * FROM upload_sessions WHERE nextPollAt != 0 ORDER BY nextPollAt, rowid")
+    @Query("SELECT * FROM upload_sessions WHERE nextPollAt != " + PublicationState.TRANSFERRING + " ORDER BY nextPollAt, rowid")
     fun observePublication(): kotlinx.coroutines.flow.Flow<List<UploadSessionRecord>>
 
-    @Query("SELECT * FROM upload_sessions WHERE serverUrl = :serverUrl AND accountId = :accountId AND nextPollAt > 0 ORDER BY nextPollAt, rowid")
+    @Query("SELECT * FROM upload_sessions WHERE serverUrl = :serverUrl AND accountId = :accountId AND nextPollAt > " + PublicationState.TRANSFERRING + " ORDER BY nextPollAt, rowid")
     suspend fun awaitingPublication(serverUrl: String, accountId: String): List<UploadSessionRecord>
 
     @Query("UPDATE upload_sessions SET nextPollAt = :at, finalizingStartedAt = :startedAt WHERE clientRequestId = :requestId")

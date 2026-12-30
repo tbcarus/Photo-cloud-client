@@ -38,6 +38,8 @@ import ru.tbcarus.photo_cloud_client.ui.components.OnResumeEffect
 @Composable
 fun FolderBackupSection(viewModel: FolderBackupViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsState()
+    // Только отложенные исходы; активные ожидания продолжают проверяться в фоне.
+    val publicationIssues by viewModel.publicationIssues.collectAsState(initial = emptyList())
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         viewModel.onFolderPicked(uri)
     }
@@ -89,6 +91,18 @@ fun FolderBackupSection(viewModel: FolderBackupViewModel = hiltViewModel()) {
     state.message?.let {
         Spacer(Modifier.height(8.dp))
         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+
+    for ((record, reason) in publicationIssues) {
+        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Column(Modifier.padding(12.dp)) {
+                Text(record.originalFilename, style = MaterialTheme.typography.titleSmall)
+                Text(reason, color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { viewModel.retryPublication(record.clientRequestId) }, enabled = !state.busy) {
+                    Text("Повторить")
+                }
+            }
+        }
     }
 
     for (source in state.sources) {

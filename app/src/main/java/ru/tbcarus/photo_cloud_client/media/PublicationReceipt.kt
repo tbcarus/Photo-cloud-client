@@ -47,7 +47,8 @@ class PublicationReceipt @Inject constructor(
                         local.lastModified == record.lastModified && local.collection == record.collection &&
                         local.displayName.ifBlank { "file_${local.mediaStoreId}" } == record.originalFilename &&
                         local.checksum.equals(record.checksum, ignoreCase = true) &&
-                        local.status in setOf(MediaFileStatus.PENDING_UPLOAD, MediaFileStatus.UPLOADING)) {
+                        (local.status in setOf(MediaFileStatus.PENDING_UPLOAD, MediaFileStatus.UPLOADING) ||
+                            local.failureReason in setOf(FailureReason.PUBLICATION_UNKNOWN, FailureReason.PUBLICATION_CONFLICT))) {
                         dao.acceptCameraReceipt(local, file.id!!)
                     }
                     // Старая версия не завершает новую строку Camera.
@@ -63,9 +64,11 @@ class PublicationReceipt @Inject constructor(
         try {
             if (accounts.current() != BackupAccount(record.serverUrl, record.accountId)) return
             if (record.sourceKind == "CAMERA" && completed) status.recordUploaderRun(null, true)
-            if (record.sourceKind == "MANUAL") manualScheduler.continueRun(0)
-            else if (!pause.isPaused() && network.current() != null) {
-                if (record.sourceKind == "SAF") safScheduler.deferRun(0) else cameraScheduler.signalUpload()
+            // Освободилось общее место: исходная очередь может быть уже пуста.
+            manualScheduler.continueRun(0)
+            if (!pause.isPaused() && network.current() != null) {
+                safScheduler.deferRun(0)
+                cameraScheduler.signalUpload()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -77,13 +80,16 @@ class PublicationReceipt @Inject constructor(
 
     /** Безопасная остановка неоднозначной публикации; UUID остаётся для следующей read-only сверки. */
     suspend fun unresolved(record: UploadSessionRecord, detail: String) = db.withTransaction {
-        if (db.uploadSessionDao().get(record.clientRequestId) == null) return@withTransaction
-        db.uploadSessionDao().deferPoll(record.clientRequestId, -1)
+        if (accounts.current() != BackupAccount(record.serverUrl, record.accountId)) return@withTransaction
+        val saved = db.uploadSessionDao().get(record.clientRequestId) ?: return@withTransaction
+        if (saved.copy(nextPollAt = record.nextPollAt, finalizingStartedAt = record.finalizingStartedAt,
+                cancelPending = record.cancelPending) != record) return@withTransaction
+        db.uploadSessionDao().deferPoll(record.clientRequestId, PublicationState.DEFERRED)
         when (record.sourceKind) {
             "MANUAL" -> {
                 val job = db.manualUploadDao().get(record.sourceId)
                 if (job?.sessionRequestId == record.clientRequestId)
-                    db.manualUploadDao().setStatus(job.id, job.status, detail)
+                    db.manualUploadDao().setStatus(job.id, ManualUploadJob.FAILED, detail)
             }
             "SAF" -> {
                 val file = record.sourceId.toLongOrNull()?.let { db.backupTreeDao().file(it) }
@@ -94,14 +100,63 @@ class PublicationReceipt @Inject constructor(
                     (file.lastModified ?: 0) == record.lastModified && file.checksum == record.checksum)
                     db.backupTreeDao().updateFile(file.copy(status = BackupFileStatus.CONFLICT, failureReason = detail))
             }
-            "CAMERA" -> Unit // Ожидающая голова остаётся в FIFO; повторная передача запрещена.
+            "CAMERA" -> {
+                val file = db.mediaFileDao().getByUri(record.sourceId)
+                if (file != null && file.size == record.size && file.lastModified == record.lastModified &&
+                    file.checksum.equals(record.checksum, ignoreCase = true))
+                    db.mediaFileDao().markFailedIfUnchanged(file, file.status,
+                        if (detail.contains("CONFLICT")) FailureReason.PUBLICATION_CONFLICT else FailureReason.PUBLICATION_UNKNOWN)
+            }
         }
+    }
+
+    /** Только после новой полной сверки отсутствия и stat исходника; UUID удаляется вместе с возвратом в FIFO. */
+    suspend fun requeue(record: UploadSessionRecord): Boolean = db.withTransaction {
+        if (accounts.current() != BackupAccount(record.serverUrl, record.accountId) ||
+            db.uploadSessionDao().get(record.clientRequestId) != record || !record.reconciliationDeferred)
+            return@withTransaction false
+        when (record.sourceKind) {
+            "MANUAL" -> {
+                val job = db.manualUploadDao().get(record.sourceId) ?: return@withTransaction false
+                if (job.sessionRequestId != record.clientRequestId || job.status != ManualUploadJob.FAILED ||
+                    job.serverUrl != record.serverUrl || job.accountId != record.accountId ||
+                    job.uri != record.uri || job.name != record.originalFilename || job.folderId != record.folderId ||
+                    job.size != record.size || (job.lastModified ?: 0) != record.lastModified ||
+                    !job.checksum.equals(record.checksum, ignoreCase = true))
+                    return@withTransaction false
+                db.manualUploadDao().retry(job.id)
+                db.manualUploadDao().retryReady(job.id, job.name, job.size, job.mimeType, job.lastModified)
+            }
+            "CAMERA" -> {
+                val file = db.mediaFileDao().getByUri(record.sourceId) ?: return@withTransaction false
+                if (file.uri != record.uri || file.collection != record.collection ||
+                    file.displayName.ifBlank { "file_${file.mediaStoreId}" } != record.originalFilename ||
+                    file.size != record.size || file.lastModified != record.lastModified ||
+                    !file.checksum.equals(record.checksum, ignoreCase = true)) return@withTransaction false
+                db.mediaFileDao().updateStatusIfUnchanged(file, file.status, MediaFileStatus.PENDING_UPLOAD)
+            }
+            "SAF" -> {
+                val file = record.sourceId.toLongOrNull()?.let { db.backupTreeDao().file(it) }
+                    ?: return@withTransaction false
+                val source = db.backupSourceDao().get(file.sourceId) ?: return@withTransaction false
+                if (source.sourceUuid != record.backupSource || source.serverUrl != record.serverUrl ||
+                    source.accountId != record.accountId || file.name != record.originalFilename ||
+                    file.size != record.size || (file.lastModified ?: 0) != record.lastModified ||
+                    !file.checksum.equals(record.checksum, ignoreCase = true)) return@withTransaction false
+                db.backupTreeDao().updateFile(file.copy(status = if (file.archiveFileId != null)
+                    BackupFileStatus.ARCHIVED else BackupFileStatus.PENDING, failureReason = null))
+            }
+            else -> return@withTransaction false
+        }
+        db.uploadSessionDao().delete(record.clientRequestId)
+        true
     }
 }
 
 /** Вызывается внутри транзакции публикации; прежний путь complete использует ту же условную запись. */
 internal suspend fun MediaFileDao.acceptCameraReceipt(file: MediaFile, serverId: Long): Int {
-    if (file.status == MediaFileStatus.PENDING_UPLOAD)
-        updateStatusIfUnchanged(file, MediaFileStatus.PENDING_UPLOAD, MediaFileStatus.UPLOADING)
+    if (file.status == MediaFileStatus.PENDING_UPLOAD || file.failureReason in
+        setOf(FailureReason.PUBLICATION_UNKNOWN, FailureReason.PUBLICATION_CONFLICT))
+        updateStatusIfUnchanged(file, file.status, MediaFileStatus.UPLOADING)
     return markUploadedIfUnchanged(file.uri, serverId, file.checksum, file.size, file.lastModified)
 }

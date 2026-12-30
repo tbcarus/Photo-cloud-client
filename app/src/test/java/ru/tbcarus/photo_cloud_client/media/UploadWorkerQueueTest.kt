@@ -249,14 +249,22 @@ class UploadWorkerQueueTest {
     private fun image(id: Long, content: String) =
         FakeMediaStore.Image(id = id, bytes = content.toByteArray(), dateModifiedSec = 1_700_000_000L + id)
 
-    @Test fun finalizingKeepsFifoAndReleasesTransferWorker() = runBlocking {
+    @Test fun twoFinalizingFilesStartFifoAndReleaseWorkerWithoutStartingSmallThird() = runBlocking {
         grantFullAccess()
         val first = media.add(image(1, "one"))
         val second = media.add(image(2, "two"))
+        val third = media.add(image(3, "small"))
         dao.insert(row(first, MediaFileStatus.PENDING_UPLOAD, checksum = sha256(first.bytes)).copy(size = SyncConfig.MULTIPART_MAX_BYTES + 1))
         dao.insert(row(second, MediaFileStatus.PENDING_UPLOAD, checksum = sha256(second.bytes)).copy(size = SyncConfig.MULTIPART_MAX_BYTES + 1))
+        dao.insert(row(third, MediaFileStatus.PENDING_UPLOAD, checksum = sha256(third.bytes)))
         val resumable = mock(ResumableUpload::class.java) { invocation ->
-            if (invocation.method.name == "camera") ResumableResult.Waiting(0)
+            if (invocation.method.name == "camera") {
+                val file = invocation.arguments[0] as MediaFile
+                runBlocking { db.uploadSessionDao().insert(UploadSessionRecord(file.uri, server.url("/").toString(), "user",
+                    "CAMERA", file.uri, file.uri, CAMERA_ID, file.displayName, file.size, file.lastModified,
+                    false, file.checksum!!, serverSessionId = file.uri, confirmedOffset = file.size, nextPollAt = 1)) }
+                ResumableResult.Waiting(0)
+            }
             else if (invocation.method.name == "awaitingPublication") false
             else org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
         }
@@ -268,8 +276,10 @@ class UploadWorkerQueueTest {
         assertEquals(MediaFileStatus.PENDING_UPLOAD, dao.single(first.id).status)
         assertEquals(MediaFileStatus.PENDING_UPLOAD, dao.single(second.id).status)
         val calls = org.mockito.Mockito.mockingDetails(resumable).invocations.filter { it.method.name == "camera" }
-        assertEquals(1, calls.size)
-        assertEquals(first.uri.toString(), (calls.single().arguments[0] as MediaFile).uri)
+        assertEquals(listOf(first.uri.toString(), second.uri.toString()), calls.map { (it.arguments[0] as MediaFile).uri })
+        assertEquals(2, db.uploadSessionDao().countActivePublications())
+        assertEquals(MediaFileStatus.PENDING_UPLOAD, dao.single(third.id).status)
+        assertTrue(paths.none { it == "/api/v1/files/upload" })
     }
 
     private suspend fun runUploader(resumable: ResumableUpload? = null): ListenableWorker.Result {
@@ -289,6 +299,7 @@ class UploadWorkerQueueTest {
                 ChecksumPrecheckRepository(dao, apiServiceFactory),
                 FileUploadRepository(dao, apiServiceFactory, MediaStreamOpener(appContext)).apply {
                     if (resumable != null) resumableUpload = resumable
+                    admission = UploadAdmission(db.uploadSessionDao())
                 },
                 ServerRepository(apiServiceFactory),
                 baseUrlProvider,

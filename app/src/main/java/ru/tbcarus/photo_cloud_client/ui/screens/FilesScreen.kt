@@ -313,6 +313,8 @@ private fun formatFailureReason(reason: FailureReason): String = when (reason) {
     FailureReason.HTTP_413       -> "HTTP 413"
     FailureReason.CHANGED_DURING_UPLOAD -> "Содержимое файла изменяется во время загрузки"
     FailureReason.UNKNOWN        -> "Неизвестная ошибка"
+    FailureReason.PUBLICATION_UNKNOWN -> "Результат загрузки неизвестен"
+    FailureReason.PUBLICATION_CONFLICT -> "Конфликт содержимого в назначении"
 }
 
 private fun formatSize(bytes: Long): String = when {

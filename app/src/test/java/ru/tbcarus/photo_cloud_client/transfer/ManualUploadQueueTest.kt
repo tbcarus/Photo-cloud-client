@@ -39,14 +39,13 @@ class ManualUploadQueueTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val account = BackupAccount("http://server/", "alice")
 
-    @Test fun largeFilesKeepFifoAcrossWaitingAndRoomReopen() = runBlocking {
+    @Test fun largeFilesStartFifoAndCanCompleteOutOfOrderAcrossRoomReopen() = runBlocking {
         val name = "fifo-${UUID.randomUUID().toString().take(8)}.db"
         var db = AppDatabase.build(context, name)
         try {
             val checksum = "a".repeat(64)
             val size = SyncConfig.MULTIPART_MAX_BYTES + 1
             val calls = mutableListOf<String>()
-            var waiting = true
             val docs = object : LocalDocuments(context) {
                 override fun hasPersistedRead(uri: Uri) = true
                 override fun describe(uri: Uri) = LocalFile(uri, uri.lastPathSegment, size, "video/mp4")
@@ -62,8 +61,12 @@ class ManualUploadQueueTest {
                     "manual" -> {
                         val job = invocation.arguments[0] as ManualUploadJob
                         calls += job.id
-                        if (waiting) ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(15_000)
-                        else ru.tbcarus.photo_cloud_client.media.ResumableResult.Complete(FileItemDto(id = 1, checksum = checksum))
+                        runBlocking {
+                            db.uploadSessionDao().insert(ru.tbcarus.photo_cloud_client.media.UploadSessionRecord(
+                                job.sessionRequestId!!, job.serverUrl, job.accountId, "MANUAL", job.id, job.uri,
+                                job.folderId, job.name, job.size!!, job.lastModified!!, false, checksum, nextPollAt = 15_000))
+                        }
+                        ru.tbcarus.photo_cloud_client.media.ResumableResult.Waiting(15_000)
                     }
                     else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
                 }
@@ -77,16 +80,20 @@ class ManualUploadQueueTest {
                 "content://test/$n.mp4", "$n.mp4", size, "video/mp4", 1, 7, false, checksum = checksum,
                 createdAt = n.toLong(), operationId = "pair") }
             db.manualUploadDao().insert(jobs)
-            assertEquals(ManualQueueRun.AwaitingPublication, queue().runDetailed(WorkBudget.UNLIMITED))
-            assertEquals(listOf("job1"), calls)
+            assertEquals(ManualQueueRun.Done, queue().runDetailed(WorkBudget.UNLIMITED))
+            assertEquals(listOf("job1", "job2"), calls)
             val requestId = db.manualUploadDao().get("job1")!!.sessionRequestId
             db.close()
             db = AppDatabase.build(context, name)
             assertEquals(requestId, db.manualUploadDao().get("job1")!!.sessionRequestId)
-            assertEquals(ManualUploadJob.QUEUED, db.manualUploadDao().get("job2")!!.status)
-            waiting = false
+            assertEquals(ManualUploadJob.RUNNING, db.manualUploadDao().get("job2")!!.status)
+            assertEquals(2, db.uploadSessionDao().countActivePublications())
+            val secondId = db.manualUploadDao().get("job2")!!.sessionRequestId!!
+            assertTrue(db.manualUploadDao().finishSession("job2", secondId, true))
+            assertEquals(ManualUploadJob.RUNNING, db.manualUploadDao().get("job1")!!.status)
             assertEquals(ManualQueueRun.Done, queue().runDetailed(WorkBudget.UNLIMITED))
-            assertEquals(listOf("job1", "job1", "job2"), calls)
+            assertEquals(listOf("job1", "job2"), calls)
+            assertTrue(db.manualUploadDao().finishSession("job1", requestId!!, true))
             assertTrue(jobs.all { db.manualUploadDao().get(it.id)!!.status == ManualUploadJob.COMPLETED })
             assertTrue(jobs.all { db.manualUploadDao().get(it.id)!!.confirmedOffset == size })
         } finally { db.close(); context.deleteDatabase(name) }

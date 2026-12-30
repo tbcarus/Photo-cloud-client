@@ -517,4 +517,113 @@ class PublicationWorkerTest {
         assertEquals("b".repeat(64), db.backupTreeDao().file(fileIds.last())!!.checksum)
         assertTrue(db.uploadSessionDao().forAccount(account.serverUrl, account.accountId).isEmpty())
     }
+    @Test fun secondPublicationFreesGlobalAdmissionWhileFirstStillWaits() = runBlocking {
+        manual("first", now.get() + 1_000_000)
+        manual("second")
+        val admission = UploadAdmission(db.uploadSessionDao())
+        assertNull(admission.acquire(UploadQueue.LIBRARY, WorkBudget.UNLIMITED))
+        scheduler.signal()
+        runScheduled()
+        assertEquals(1, db.uploadSessionDao().countActivePublications())
+        assertNotNull(db.uploadSessionDao().get("first"))
+        assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get("second")!!.status)
+        admission.acquire(UploadQueue.LIBRARY, WorkBudget.UNLIMITED)!!.release()
+        assertEquals(listOf("GET /api/v1/upload-sessions/second"), requests.map { it.first })
+    }
+
+    @Test fun publicationWorkerFinishesBeforeLongPatchBarrierIsReleased() = runBlocking {
+        manual("pending")
+        val admission = UploadAdmission(db.uploadSessionDao())
+        val lease = admission.acquire(UploadQueue.CAMERA, WorkBudget.UNLIMITED)!!
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        response = {
+            if (it.method == "PATCH") {
+                entered.countDown()
+                check(release.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                MockResponse().setResponseCode(204)
+            } else completed("pending")
+        }
+        val patch = async(Dispatchers.IO) {
+            val body = okhttp3.RequestBody.create(null, ByteArray(4096))
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/long-video"))
+                .patch(body).build()).execute().use { assertEquals(204, it.code) }
+        }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { entered.await(10, java.util.concurrent.TimeUnit.SECONDS) })
+            scheduler.signal()
+            runScheduled()
+            assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get("pending")!!.status)
+            assertFalse(patch.isCompleted)
+            assertEquals(listOf("PATCH /long-video", "GET /api/v1/upload-sessions/pending"), requests.map { it.first })
+        } finally { release.countDown(); patch.await(); lease.release() }
+    }
+
+    @Test fun twoMissingPublicationsReleaseFifoAndDeferredNetworkErrorDoesNotReactivate() = runBlocking {
+        manual("missing1"); manual("missing2")
+        response = { MockResponse().setResponseCode(404) }
+        var offline = false
+        upload.manualRemote = object : TransferRemote(mock(ApiServiceFactory::class.java)) {
+            override suspend fun files(folderId: Long, page: Int): RemoteResult<FilePageDto> =
+                if (offline) RemoteResult.HttpError(503, "offline") else RemoteResult.Success(FilePageDto())
+            override suspend fun children(folderId: Long) = RemoteResult.Success(emptyList<ru.tbcarus.photo_cloud_client.api.models.FolderDto>())
+        }
+        upload.pollPublication("missing1", WorkBudget.UNLIMITED)
+        upload.pollPublication("missing2", WorkBudget.UNLIMITED)
+        db.manualUploadDao().insert(listOf(ManualUploadJob("third", account.serverUrl, account.accountId,
+            "content://third", "third.bin", 2, null, 2, 7, false, checksum, createdAt = Long.MAX_VALUE, operationId = "third")))
+        assertEquals("third", db.manualUploadDao().next(account.serverUrl, account.accountId)!!.id)
+        assertEquals(0, db.uploadSessionDao().countActivePublications())
+        offline = true
+        upload.reconcileDeferred("MANUAL", WorkBudget.UNLIMITED)
+        upload.retryUnresolved("missing1")
+        assertEquals(0, db.uploadSessionDao().countActivePublications())
+        assertEquals(PublicationState.DEFERRED, db.uploadSessionDao().get("missing1")!!.nextPollAt)
+        assertEquals("missing1", db.manualUploadDao().get("missing1")!!.sessionRequestId)
+        assertTrue(requests.all { it.first.startsWith("GET ") })
+    }
+
+    @Test fun explicitRetryChecksEveryPageAndSourceBeforeRequeueOrLateReceipt() = runBlocking {
+        val record = manual("retry")
+        response = { MockResponse().setResponseCode(404) }
+        var late = false
+        var conflict = false
+        val pages = mutableListOf<Int>()
+        upload.manualRemote = object : TransferRemote(mock(ApiServiceFactory::class.java)) {
+            override suspend fun files(folderId: Long, page: Int): RemoteResult<FilePageDto> {
+                pages += page
+                return RemoteResult.Success(FilePageDto(items = if (page == 1 && (late || conflict)) listOf(
+                    FileItemDto(id = 123, folderId = 7, originalFilename = "retry.bin", size = 10,
+                        checksum = if (conflict) "b".repeat(64) else checksum)) else emptyList(), hasNext = page == 0))
+            }
+            override suspend fun children(folderId: Long) = RemoteResult.Success(emptyList<ru.tbcarus.photo_cloud_client.api.models.FolderDto>())
+        }
+        upload.manualSource = mock(ManualUploadSource::class.java)
+        `when`(upload.manualSource.currentState(record.copy(nextPollAt = PublicationState.DEFERRED)))
+            .thenReturn(CameraSourceState.Current)
+        upload.pollPublication("retry", WorkBudget.UNLIMITED)
+        val deferred = db.uploadSessionDao().get("retry")!!
+        `when`(upload.manualSource.currentState(deferred)).thenReturn(CameraSourceState.Current)
+        assertEquals(listOf(0, 1), pages)
+        conflict = true
+        assertTrue(upload.retryUnresolved("retry") is ResumableResult.Waiting)
+        assertNotNull(db.uploadSessionDao().get("retry"))
+        assertEquals(ManualUploadJob.FAILED, db.manualUploadDao().get("retry")!!.status)
+        conflict = false
+        assertEquals(ResumableResult.Progress, upload.retryUnresolved("retry"))
+        assertNull(db.uploadSessionDao().get("retry"))
+        assertEquals(ManualUploadJob.QUEUED, db.manualUploadDao().get("retry")!!.status)
+        assertNull(db.manualUploadDao().get("retry")!!.sessionRequestId)
+        // Повтор ещё одного спорного UUID найдёт позднюю копию без открытия источника.
+        db.manualUploadDao().markVerifying("retry")
+        db.manualUploadDao().setChecksum("retry", checksum)
+        db.manualUploadDao().setStatus("retry", ManualUploadJob.RUNNING)
+        db.manualUploadDao().setSessionRequestId("retry", "late")
+        db.uploadSessionDao().insert(deferred.copy(clientRequestId = "late", serverSessionId = "late"))
+        late = true
+        assertTrue(upload.retryUnresolved("late") is ResumableResult.Complete)
+        assertEquals(ManualUploadJob.COMPLETED, db.manualUploadDao().get("retry")!!.status)
+        assertTrue(requests.all { it.first.startsWith("GET ") })
+    }
+
 }

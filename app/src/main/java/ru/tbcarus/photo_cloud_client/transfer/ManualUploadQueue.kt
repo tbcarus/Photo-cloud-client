@@ -23,6 +23,8 @@ import ru.tbcarus.photo_cloud_client.media.ResumableResult
 import ru.tbcarus.photo_cloud_client.media.ResumableUpload
 import ru.tbcarus.photo_cloud_client.media.SyncConfig
 import ru.tbcarus.photo_cloud_client.media.UploadSizeClass
+import ru.tbcarus.photo_cloud_client.media.publicationOwned
+import ru.tbcarus.photo_cloud_client.media.reconciliationDeferred
 import ru.tbcarus.photo_cloud_client.media.WorkBudget
 import java.security.MessageDigest
 import java.util.Locale
@@ -50,6 +52,8 @@ class ManualUploadQueue @Inject constructor(
     private val backupSources: ru.tbcarus.photo_cloud_client.backup.BackupSourceDao? = null
 ) {
     @Inject @JvmField var transferControl: TransferControl = TransferControl()
+    /** Ручная заявка получает обычный ход Library независимо от размера. */
+    @Inject lateinit var admission: ru.tbcarus.photo_cloud_client.media.UploadAdmission
     private val mutex = Mutex()
     private val enqueueMutex = Mutex()
     private var continuationDelay: Long? = null
@@ -141,6 +145,11 @@ class ManualUploadQueue @Inject constructor(
 
     suspend fun retry(id: String) {
         if (!owned(id)) return
+        val job = dao.get(id) ?: return
+        if (job.sessionRequestId?.let { resumable.manualRecord(it) }?.reconciliationDeferred == true) {
+            resumable.retryUnresolved(job.sessionRequestId)
+            return
+        }
         if (dao.retry(id) > 0) scheduler.enqueue()
     }
 
@@ -195,6 +204,7 @@ class ManualUploadQueue @Inject constructor(
         continuationDelay = null
         publicationWaiting = false
         resumable.recoverPublication()
+        resumable.reconcileDeferred("MANUAL", budget)
         val account = accounts.current() ?: return@withLock ManualQueueRun.Done
         coroutineScope {
             val parent = currentCoroutineContext()
@@ -223,7 +233,7 @@ class ManualUploadQueue @Inject constructor(
     }
 
     private suspend fun process(job: ManualUploadJob, account: BackupAccount, budget: WorkBudget): Boolean {
-        if (job.sessionRequestId?.let { resumable.manualRecord(it) }?.nextPollAt?.let { it != 0L } == true) {
+        if (job.sessionRequestId?.let { resumable.manualRecord(it) }?.publicationOwned == true) {
             if (job.status == ManualUploadJob.CANCEL_PENDING) resumable.requestManualCancel(job.sessionRequestId)
             publicationWaiting = true
             resumable.recoverPublication()
@@ -292,9 +302,19 @@ class ManualUploadQueue @Inject constructor(
                 return fail(ready, TransferManager.CONTENT_CONFLICT)
             }
         }
+        // Подготовка имени, checksum и назначения не удерживает общий канал.
+        val lease = if (::admission.isInitialized) admission.acquire(ru.tbcarus.photo_cloud_client.media.UploadQueue.LIBRARY, budget) {
+            accounts.current() == account && dao.get(ready.id)?.status in
+                setOf(ManualUploadJob.QUEUED, ManualUploadJob.RUNNING)
+        } ?: run {
+            if (budget.isExhausted()) continuationDelay = 0 else publicationWaiting = true
+            return true
+        } else null
+        try {
         if (ready.status == ManualUploadJob.QUEUED && dao.markRunning(ready.id) == 0) return false
         if (ready.status != ManualUploadJob.QUEUED && ready.status != ManualUploadJob.RUNNING) return false
         return if (sizeClass == UploadSizeClass.MULTIPART) multipart(ready) else large(ready, budget)
+        } finally { lease?.release() }
     }
 
     private suspend fun hash(uri: Uri, budget: WorkBudget): String? = withContext(Dispatchers.IO) {
@@ -333,8 +353,8 @@ class ManualUploadQueue @Inject constructor(
                 else { continuationDelay = 0; true }
             }
             is ResumableResult.Waiting -> {
-                publicationWaiting = true
-                true
+                // UUID остаётся за PublicationWorker; DAO выбирает следующий независимый файл.
+                false
             }
             ResumableResult.Retry -> {
                 true

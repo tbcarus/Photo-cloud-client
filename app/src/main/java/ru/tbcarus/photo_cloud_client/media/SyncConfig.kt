@@ -8,6 +8,12 @@ enum class UploadSizeClass { UNKNOWN, MULTIPART, RESUMABLE, TOO_LARGE }
 
 object SyncConfig {
 
+    /** Одновременных передач файлов на телефон, суммарно по очередям и протоколам. GET не входит. */
+    const val MAX_CONCURRENT_UPLOADS = 1
+
+    /** При таком числе активных ожиданий публикации новые файлы во всех очередях не начинаются. */
+    const val MAX_PENDING_PUBLICATIONS = 2
+
     const val MULTIPART_MAX_BYTES = 50L * 1024 * 1024
     const val RESUMABLE_MAX_BYTES = 20L * 1024 * 1024 * 1024
     const val RESUMABLE_CHUNK_BYTES = 8L * 1024 * 1024
@@ -44,5 +50,5 @@ object SyncConfig {
     const val FOLDER_CREATE_PER_TURN = 20
 
     /** Файлов, отправляемых за один ход по источнику: большой источник не задерживает следующие. */
-    const val FOLDER_FILES_PER_TURN = 10
+    const val FOLDER_FILES_PER_TURN = 1
 }

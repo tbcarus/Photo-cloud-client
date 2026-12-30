@@ -49,6 +49,15 @@ class ServerPreferences @Inject constructor(
         context.dataStore.edit { it[BACKUP_PAUSED_KEY] = paused }
     }
 
+    /** Последние начатые ходы переживают остановку процесса и исчерпание бюджета Worker. */
+    private val LAST_UPLOAD_QUEUE = stringPreferencesKey("last_upload_queue")
+    private val LAST_SAF_SOURCE = stringPreferencesKey("last_saf_upload_source")
+
+    suspend fun lastUploadQueue(): String? = context.dataStore.data.first()[LAST_UPLOAD_QUEUE]
+    suspend fun saveLastUploadQueue(queue: String) { context.dataStore.edit { it[LAST_UPLOAD_QUEUE] = queue } }
+    suspend fun lastSafUploadSource(): Long? = context.dataStore.data.first()[LAST_SAF_SOURCE]?.toLongOrNull()
+    suspend fun saveLastSafUploadSource(id: Long) { context.dataStore.edit { it[LAST_SAF_SOURCE] = id.toString() } }
+
     private val LIBRARY_VIEW_KEY = stringPreferencesKey("library_view_mode")
 
     private val CAMERA_VIEW_KEY = stringPreferencesKey("camera_view_mode")

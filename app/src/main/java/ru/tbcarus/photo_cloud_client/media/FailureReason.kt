@@ -15,6 +15,8 @@ enum class FailureReason {
     HTTP_409,
     HTTP_413,
     CHANGED_DURING_UPLOAD, // checksum принятых Server байтов снова не совпал после лимита восстановлений (Q-02)
+    PUBLICATION_UNKNOWN, // Назначение проверено, копия пока не найдена; UUID сохранён для ручного повтора.
+    PUBLICATION_CONFLICT, // Назначение занято другим содержимым; автоматический повтор запрещён.
     UNKNOWN;
 
     /** Сейчас автоматически повторяем только временные IO-ошибки checksum. */

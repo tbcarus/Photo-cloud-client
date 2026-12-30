@@ -97,6 +97,10 @@ open class FolderBackupEngine @Inject constructor(
     open suspend fun awaitingPublication(): Boolean = ::resumableUpload.isInitialized && resumableUpload.awaitingPublication("SAF")
     @Inject lateinit var backupPause: AutomaticBackupPause
     @Inject lateinit var resumableUpload: ResumableUpload
+    /** Единый ход SAF среди трёх очередей телефона. */
+    @Inject lateinit var admission: ru.tbcarus.photo_cloud_client.media.UploadAdmission
+    @Inject lateinit var preferences: ru.tbcarus.photo_cloud_client.core.server.ServerPreferences
+    @Inject lateinit var automaticBackupNetwork: ru.tbcarus.photo_cloud_client.media.AutomaticBackupNetwork
 
     /** null — идёт другой прогон: он сам продолжит работу. */
     open suspend fun run(budget: WorkBudget, fullScan: Boolean): FolderBackupRun? {
@@ -110,6 +114,7 @@ open class FolderBackupEngine @Inject constructor(
 
     private suspend fun runLocked(budget: WorkBudget, fullScan: Boolean): FolderBackupRun {
         waitingMs = null
+        if (::resumableUpload.isInitialized) resumableUpload.reconcileDeferred("SAF", budget)
         if (::backupPause.isInitialized && backupPause.isPaused() && !awaitingPublication()) return FolderBackupRun(false, true, false)
         // Multipart после прерывания начинается заново; resumable восстанавливает подтверждённый offset из Room и Server.
         tree.resetUploading()
@@ -123,6 +128,10 @@ open class FolderBackupEngine @Inject constructor(
             if (state == SourceAccess.AVAILABLE) SourceRun(source, uri, source.scanGeneration) else null
         }.toMutableList()
 
+        // Большая первая папка не забирает каждый новый бюджет после остановки процесса.
+        val lastSource = if (::preferences.isInitialized) preferences.lastSafUploadSource() else null
+        val nextSource = runs.indexOfFirst { it.source.id == lastSource } + 1
+        java.util.Collections.rotate(runs, -nextSource)
         var progress = false
         while (runs.isNotEmpty() && !budget.isExhausted()) {
             var turnProgress = false
@@ -153,12 +162,6 @@ open class FolderBackupEngine @Inject constructor(
         tree.countFolderWork(run.source.id, run.generation) > 0 || tree.countToProcess(run.source.id) > 0
 
     private suspend fun turn(run: SourceRun, account: BackupAccount, fullScan: Boolean, budget: WorkBudget): Turn {
-        if (::resumableUpload.isInitialized &&
-            resumableUpload.awaitingPublication("SAF", backupSource = run.source.sourceUuid)) {
-            resumableUpload.recoverPublication()
-            waitingMs = 0
-            return Turn.WAITING
-        }
         if (::backupPause.isInitialized && backupPause.isPaused()) {
             val file = tree.filesToProcess(run.source.id, 1).firstOrNull() ?: return Turn.STOP
             if (!::resumableUpload.isInitialized || !resumableUpload.awaitingPublication("SAF", file.id.toString())) return Turn.STOP
@@ -489,6 +492,17 @@ open class FolderBackupEngine @Inject constructor(
         if (accounts.current() != account) return back(hashed, Turn.ACCOUNT_CHANGED)
         // checksum отправляемого содержимого записывается до передачи.
         tree.updateFile(hashed)
+        // Подготовка и архивирование завершены; канал выдаётся только для передачи файла.
+        val lease = if (::admission.isInitialized) admission.acquire(ru.tbcarus.photo_cloud_client.media.UploadQueue.SAF, budget) {
+            accounts.current() == account && (!::backupPause.isInitialized || !backupPause.isPaused()) &&
+                (!::automaticBackupNetwork.isInitialized || automaticBackupNetwork.current() != null) &&
+                sources.get(run.source.id)?.registrationState == RegistrationState.ACTIVE
+        } ?: run {
+            waitingMs = 0
+            return back(hashed, Turn.WAITING)
+        } else null
+        try {
+        if (::preferences.isInitialized) preferences.saveLastSafUploadSource(run.source.id)
         if (SyncConfig.uploadSizeClass(read.size) == UploadSizeClass.RESUMABLE) {
             if (!::resumableUpload.isInitialized) return back(hashed, Turn.RETRY)
             val result = resumableUpload.saf(hashed, run.source.sourceUuid, uri.toString(), serverFolderId, budget) {
@@ -509,7 +523,7 @@ open class FolderBackupEngine @Inject constructor(
                 is ResumableResult.Waiting -> {
                     waitingMs = minOf(waitingMs ?: result.delayMs, result.delayMs)
                     tree.requeueIfUnchanged(current)
-                    Turn.WAITING
+                    Turn.PROGRESS
                 }
                 ResumableResult.Retry, ResumableResult.SourceChanged -> {
                     tree.requeueIfUnchanged(current)
@@ -543,6 +557,7 @@ open class FolderBackupEngine @Inject constructor(
                 else -> back(hashed, Turn.RETRY)
             }
         }
+        } finally { lease?.release() }
     }
 
     // --- Архивирование прежней версии ---

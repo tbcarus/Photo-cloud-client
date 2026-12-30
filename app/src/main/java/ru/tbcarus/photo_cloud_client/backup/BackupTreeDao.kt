@@ -103,6 +103,9 @@ interface BackupTreeDao {
         SELECT * FROM backup_files
         WHERE sourceId = :sourceId AND status IN ('PENDING', 'CHANGED', 'ARCHIVING', 'ARCHIVED')
           AND (missingSince IS NULL OR status = 'ARCHIVING')
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'SAF'
+              AND s.sourceId = CAST(backup_files.id AS TEXT)
+              AND s.nextPollAt != ${ru.tbcarus.photo_cloud_client.media.PublicationState.TRANSFERRING})
         ORDER BY id LIMIT :limit
     """)
     suspend fun filesToProcess(sourceId: Long, limit: Int): List<BackupFile>
@@ -122,6 +125,9 @@ interface BackupTreeDao {
         SELECT COUNT(*) FROM backup_files
         WHERE sourceId = :sourceId AND status IN ('PENDING', 'CHANGED', 'ARCHIVING', 'ARCHIVED')
           AND (missingSince IS NULL OR status = 'ARCHIVING')
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.sourceKind = 'SAF'
+              AND s.sourceId = CAST(backup_files.id AS TEXT)
+              AND s.nextPollAt != ${ru.tbcarus.photo_cloud_client.media.PublicationState.TRANSFERRING})
     """)
     suspend fun countToProcess(sourceId: Long): Int
 

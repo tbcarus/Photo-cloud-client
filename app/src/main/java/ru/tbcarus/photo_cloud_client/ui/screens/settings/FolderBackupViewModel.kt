@@ -28,6 +28,7 @@ import ru.tbcarus.photo_cloud_client.backup.RegistrationState
 import ru.tbcarus.photo_cloud_client.backup.SourceFileCounters
 import ru.tbcarus.photo_cloud_client.backup.SourceActionResult
 import ru.tbcarus.photo_cloud_client.transfer.LocalDocuments
+import ru.tbcarus.photo_cloud_client.media.reconciliationDeferred
 import javax.inject.Inject
 
 /** Папка, выбранная в SAF, до подтверждения подключения: разрешение ещё не сохранено. */
@@ -59,6 +60,30 @@ class FolderBackupViewModel @Inject constructor(
 
     @Inject lateinit var backupPause: ru.tbcarus.photo_cloud_client.media.AutomaticBackupPause
     val paused get() = backupPause.paused
+
+    /** Отложенные SAF-публикации текущего аккаунта; UUID остаётся ключом действия. */
+    @Inject lateinit var sessions: ru.tbcarus.photo_cloud_client.media.UploadSessionDao
+    @Inject lateinit var resumable: ru.tbcarus.photo_cloud_client.media.ResumableUpload
+    val publicationIssues by lazy {
+        combine(sessions.observePublication(), accounts.observe()) { records, account ->
+            records.filter { it.sourceKind == "SAF" && it.reconciliationDeferred &&
+                it.serverUrl == account?.serverUrl && it.accountId == account.accountId }.map { record ->
+                record to (record.sourceId.toLongOrNull()?.let { tree.file(it)?.failureReason }
+                    ?: "Результат загрузки неизвестен")
+            }
+        }
+    }
+
+    fun retryPublication(requestId: String) = perform {
+        when (resumable.retryUnresolved(requestId)) {
+            is ru.tbcarus.photo_cloud_client.media.ResumableResult.Complete,
+            ru.tbcarus.photo_cloud_client.media.ResumableResult.Progress -> SourceActionResult.Done
+            ru.tbcarus.photo_cloud_client.media.ResumableResult.SourceChanged ->
+                SourceActionResult.Failed("Исходный файл изменился или недоступен. Передача не начата.")
+            else -> SourceActionResult.Failed("Назначение не подтверждено свободным. Передача не начата.")
+        }
+    }
+
 
     private val _uiState = MutableStateFlow(FolderBackupUiState())
     val uiState: StateFlow<FolderBackupUiState> = _uiState.asStateFlow()

@@ -92,7 +92,20 @@ interface ManualUploadDao {
     @Query("SELECT * FROM manual_upload_jobs ORDER BY createdAt, id")
     fun observeAll(): Flow<List<ManualUploadJob>>
 
-    @Query("SELECT * FROM manual_upload_jobs WHERE serverUrl = :serverUrl AND accountId = :accountId AND status IN ('QUEUED','RUNNING','VERIFYING','UNCERTAIN','CANCEL_PENDING','RETRY_PENDING') ORDER BY createdAt, id LIMIT 1")
+    /** Ожидание пропускается; более позднее задание того же назначения не обгоняет его. */
+    @Query("""
+        SELECT * FROM manual_upload_jobs j WHERE serverUrl = :serverUrl AND accountId = :accountId
+          AND status IN ('QUEUED','RUNNING','VERIFYING','UNCERTAIN','CANCEL_PENDING','RETRY_PENDING')
+          AND NOT EXISTS (SELECT 1 FROM upload_sessions s WHERE s.clientRequestId = j.sessionRequestId
+              AND s.nextPollAt != ${ru.tbcarus.photo_cloud_client.media.PublicationState.TRANSFERRING})
+          AND NOT EXISTS (SELECT 1 FROM manual_upload_jobs prior JOIN upload_sessions s
+              ON s.clientRequestId = prior.sessionRequestId
+              WHERE prior.serverUrl = j.serverUrl AND prior.accountId = j.accountId
+                AND prior.folderId = j.folderId AND LOWER(prior.name) = LOWER(j.name)
+                AND (prior.createdAt < j.createdAt OR (prior.createdAt = j.createdAt AND prior.id < j.id))
+                AND s.nextPollAt != ${ru.tbcarus.photo_cloud_client.media.PublicationState.TRANSFERRING})
+        ORDER BY createdAt, id LIMIT 1
+    """)
     suspend fun next(serverUrl: String, accountId: String): ManualUploadJob?
 
     @Query("SELECT * FROM manual_upload_jobs WHERE id = :id")
