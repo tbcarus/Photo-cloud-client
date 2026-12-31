@@ -34,6 +34,32 @@ data class FolderUploadPreparation(
 
 @Dao
 abstract class FolderUploadDao {
+    @Query("SELECT * FROM folder_upload_entries WHERE operationId = :id ORDER BY ordinal, documentId")
+    abstract suspend fun entries(id: String): List<FolderUploadEntry>
+
+    @Query("SELECT * FROM folder_upload_entries WHERE operationId = :id AND prepared = 0 ORDER BY depth DESC, ordinal, documentId LIMIT 1")
+    abstract suspend fun nextEntry(id: String): FolderUploadEntry?
+
+    @Insert protected abstract suspend fun insertEntries(entries: List<FolderUploadEntry>)
+    @Update protected abstract suspend fun updateEntry(entry: FolderUploadEntry)
+    @Query("DELETE FROM folder_upload_entries WHERE operationId = :id")
+    protected abstract suspend fun deleteEntries(id: String)
+
+    /** Снимок каталога и отметка его завершения не могут разойтись после остановки процесса. */
+    @Transaction
+    open suspend fun checkpoint(entry: FolderUploadEntry, children: List<FolderUploadEntry> = emptyList()): Boolean {
+        if (get(entry.operationId)?.state != FolderUploadPreparation.PREPARING) return false
+        updateEntry(entry)
+        insertEntries(children)
+        return true
+    }
+
+    @Transaction
+    open suspend fun start(entry: FolderUploadEntry) {
+        if (get(entry.operationId)?.state == FolderUploadPreparation.PREPARING && entries(entry.operationId).isEmpty())
+            insertEntries(listOf(entry))
+    }
+
     @Query("SELECT * FROM manual_upload_jobs WHERE serverUrl = :server AND accountId = :account ORDER BY createdAt, id")
     protected abstract suspend fun allJobs(server: String, account: String): List<ManualUploadJob>
     @Transaction
@@ -77,9 +103,20 @@ abstract class FolderUploadDao {
     @Query("UPDATE folder_upload_preparations SET state = :state, error = :error WHERE operationId = :id AND state IN ('QUEUED','PREPARING','WAITING')")
     abstract suspend fun activeState(id: String, state: String, error: String? = null): Int
     @Query("UPDATE folder_upload_preparations SET state = 'CANCELLED', error = NULL WHERE operationId = :id AND state != 'COMPLETED'")
-    abstract suspend fun cancel(id: String): Int
+    protected abstract suspend fun markCancelled(id: String): Int
     @Query("UPDATE folder_upload_preparations SET state = 'QUEUED', error = NULL WHERE operationId = :id AND state IN ('FAILED','CANCELLED')")
-    abstract suspend fun retry(id: String): Int
+    protected abstract suspend fun markRetry(id: String): Int
+
+    @Transaction
+    open suspend fun cancel(id: String): Int = markCancelled(id).also {
+        if (it > 0) deleteEntries(id)
+    }
+
+    /** Явный повтор перечитывает изменившийся источник; штатное продолжение сохраняет журнал. */
+    @Transaction
+    open suspend fun retry(id: String): Int = markRetry(id).also {
+        if (it > 0) deleteEntries(id)
+    }
     @Query("UPDATE folder_upload_preparations SET state = 'COMPLETED', error = NULL, fileCount = :count WHERE operationId = :id AND state = 'PREPARING'")
     protected abstract suspend fun complete(id: String, count: Int): Int
     @Insert protected abstract suspend fun insertFiles(files: List<ManualUploadJob>)
@@ -91,6 +128,7 @@ abstract class FolderUploadDao {
         require(files.all { it.operationId == id && it.serverUrl == row.serverUrl && it.accountId == row.accountId })
         if (complete(id, files.size) == 0) return false
         insertFiles(files)
+        deleteEntries(id)
         return true
     }
 }

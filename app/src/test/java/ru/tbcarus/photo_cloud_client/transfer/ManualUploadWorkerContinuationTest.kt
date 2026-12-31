@@ -20,6 +20,44 @@ import ru.tbcarus.photo_cloud_client.media.WorkBudget
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
 class ManualUploadWorkerContinuationTest {
+    @Test fun preparationBudgetContinuesButUnavailableWorkDoesNotSpin() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        suspend fun run(pending: Boolean, exhaust: Boolean, files: ManualQueueRun): Pair<ListenableWorker.Result, Int> {
+            var now = 0L // Миллисекунды общего бюджета обоих потоков Worker.
+            var continuations = 0
+            val folders = mock(FolderUploadPreparer::class.java) { call ->
+                if (call.method.name == "run") {
+                    if (exhaust) now = ru.tbcarus.photo_cloud_client.media.SyncConfig.WORKER_TIME_BUDGET_MS
+                    pending
+                } else org.mockito.Answers.RETURNS_DEFAULTS.answer(call)
+            }
+            val queue = mock(ManualUploadQueue::class.java) { call ->
+                when (call.method.name) {
+                    "runDetailed" -> files
+                    "hasRunnableFiles" -> false
+                    "continueRun" -> {
+                        if (pending && !exhaust && files is ManualQueueRun.Continue)
+                            assertEquals(files.delayMs, call.getArgument<Long>(0))
+                        continuations++; Unit
+                    }
+                    else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(call)
+                }
+            }
+            val factory = object : WorkerFactory() {
+                override fun createWorker(c: Context, name: String, params: WorkerParameters) =
+                    ManualUploadWorker(c, params, queue, SyncClock { now }, folders)
+            }
+            val worker = androidx.work.testing.TestListenableWorkerBuilder<ManualUploadWorker>(context)
+                .setWorkerFactory(factory).build()
+            return worker.doWork() to continuations
+        }
+        assertEquals(ListenableWorker.Result.success() to 1, run(true, true, ManualQueueRun.Done))
+        assertEquals(ListenableWorker.Result.retry() to 0, run(true, false, ManualQueueRun.Done))
+        assertEquals(ListenableWorker.Result.success() to 1, run(true, false, ManualQueueRun.Continue(15_000)))
+        assertEquals(ListenableWorker.Result.success() to 0, run(false, false, ManualQueueRun.AwaitingPublication))
+        assertEquals(ListenableWorker.Result.success() to 0, run(false, false, ManualQueueRun.Done))
+    }
+
     @Test fun continuationThenWaitThenDoneSchedulesWithoutBackoff() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val folders = mock(FolderUploadPreparer::class.java) { invocation ->
@@ -30,6 +68,7 @@ class ManualUploadWorkerContinuationTest {
         val queue = mock(ManualUploadQueue::class.java) { invocation ->
             when (invocation.method.name) {
                 "runDetailed" -> listOf(ManualQueueRun.Continue(), ManualQueueRun.Continue(15_000), ManualQueueRun.Done)[runs.getAndIncrement()]
+                "hasRunnableFiles" -> false
                 "continueRun" -> { runBlocking { scheduler.continueRun(invocation.getArgument(0)) }; Unit }
                 else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation)
             }

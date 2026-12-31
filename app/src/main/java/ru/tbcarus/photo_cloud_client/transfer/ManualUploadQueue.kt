@@ -200,6 +200,12 @@ class ManualUploadQueue @Inject constructor(
 
     suspend fun continueRun(delayMs: Long) = scheduler.continueRun(delayMs)
 
+    /** Только доступные задания: ожидание публикации само по себе не запускает цикл Workers. */
+    suspend fun hasRunnableFiles(): Boolean {
+        val account = accounts.current() ?: return false
+        return dao.next(account.serverUrl, account.accountId) != null
+    }
+
     suspend fun runDetailed(budget: WorkBudget): ManualQueueRun = mutex.withLock {
         continuationDelay = null
         publicationWaiting = false

@@ -46,17 +46,31 @@ class FolderUploadPreparationTest {
         val treeRows = mutableMapOf("root" to emptyList<DocumentRow>())
         var readable = true
         var scans = 0
+        var now = 0L // Управляемые миллисекунды бюджета.
+        var describeCost = 0L
+        var scanCost = 0L
+        var beforeDescribe: ((String) -> Unit)? = null
+        var allowBytes = false
         val docs = object : LocalDocuments(context) {
             override fun persistRead(uri: Uri) { check(readable) }
             override fun hasBackgroundRead(uri: Uri) = readable
             override fun treeName(treeUri: Uri) = "Trip"
-            override fun children(treeUri: Uri, parentId: String): List<DocumentRow>? { scans++; return treeRows[parentId] }
+            override fun children(treeUri: Uri, parentId: String): List<DocumentRow>? {
+                scans++; now += scanCost; return treeRows[parentId]
+            }
             override fun describe(uri: Uri): LocalFile {
+                now += describeCost
                 val id = DocumentsContract.getDocumentId(uri)
+                beforeDescribe?.invoke(id)
                 val row = treeRows.values.flatten().first { it.id == id }
                 return LocalFile(uri, row.name, row.size, row.mimeType)
             }
-            override fun open(uri: Uri): java.io.InputStream = error("Preparation must not read bytes")
+            override fun lastModified(uri: Uri): Long? = treeRows.values.flatten()
+                .firstOrNull { it.id == DocumentsContract.getDocumentId(uri) }?.lastModified
+            override fun open(uri: Uri): java.io.InputStream {
+                check(allowBytes) { "Preparation must not read bytes" }
+                return "abc".byteInputStream()
+            }
         }
         val cloud = mutableListOf(FolderDto(1, null, "Root", "ROOT"))
         var cloudFiles = emptyList<FileItemDto>()
@@ -64,31 +78,336 @@ class FolderUploadPreparationTest {
         var lostResponse = false
         var blocked: RemoteResult.HttpError? = null
         var beforeCreate: (suspend () -> Unit)? = null
+        var createConflict = false
+        var filePages: ((Long, Int) -> FilePageDto)? = null
+        var beforeUpload: (suspend () -> Unit)? = null
+        var afterUpload: (suspend () -> Unit)? = null
+        val uploaded = mutableListOf<String>()
         val remote = object : TransferRemote(Mockito.mock(ApiServiceFactory::class.java)) {
             override suspend fun root() = RemoteResult.Success(cloud.first())
             override suspend fun children(folderId: Long): RemoteResult<List<FolderDto>> =
                 blocked ?: RemoteResult.Success(cloud.filter { it.parentId == folderId })
-            override suspend fun files(folderId: Long, page: Int) = RemoteResult.Success(FilePageDto(items = cloudFiles))
+            override suspend fun files(folderId: Long, page: Int) = RemoteResult.Success(
+                filePages?.invoke(folderId, page) ?: FilePageDto(items = cloudFiles))
             override suspend fun createFolder(parentId: Long, name: String): RemoteResult<FolderDto> {
                 beforeCreate?.invoke()
+                if (createConflict) return RemoteResult.HttpError(409, "Conflict")
                 creates++
                 val folder = FolderDto(cloud.size.toLong() + 1, parentId, name, "USER")
                 cloud += folder
                 if (lostResponse) { lostResponse = false; return RemoteResult.NetworkError(IOException("lost")) }
                 return RemoteResult.Success(folder)
             }
+            override suspend fun upload(folderId: Long, name: String, body: okhttp3.RequestBody): RemoteResult<FileItemDto> {
+                beforeUpload?.invoke()
+                val sink = okio.Buffer()
+                body.writeTo(sink)
+                uploaded += name
+                afterUpload?.invoke()
+                return RemoteResult.Success(FileItemDto(id = 100, originalFilename = name, size = 3,
+                    checksum = sink.readByteString().sha256().hex()))
+            }
         }
         val scheduler = Mockito.mock(ManualUploadScheduler::class.java)
         val control = TransferControl()
         fun queue() = ManualUploadQueue(db.manualUploadDao(), accounts, docs, remote,
-            Mockito.mock(ResumableUpload::class.java), scheduler, db.folderUploadDao())
+            Mockito.mock(ResumableUpload::class.java) { call ->
+                if (call.method.name == "cleanupManual") true else org.mockito.Answers.RETURNS_DEFAULTS.answer(call)
+            }, scheduler, db.folderUploadDao()).apply { admission = UploadAdmission(db.uploadSessionDao()) }
         fun preparer(remoteOverride: TransferRemote = remote) = FolderUploadPreparer(db.folderUploadDao(), accounts, docs,
             remoteOverride, queue(), scheduler, control)
         suspend fun enqueue(p: FolderUploadPreparer = preparer()) = p.enqueue(UploadDestination(1, true, "Root", listOf(1)), tree)
         suspend fun row(id: String) = db.folderUploadDao().get(id)!!
         suspend fun jobs(id: String) = db.manualUploadDao().operation(owner.serverUrl, owner.accountId, id)
+        suspend fun workerTurn() {
+            // Штатные 420 секунд Worker соответствуют 35 мс управляемого времени фикстуры.
+            val clock = SyncClock { now * (SyncConfig.WORKER_TIME_BUDGET_MS / 35) }
+            val factory = object : androidx.work.WorkerFactory() {
+                override fun createWorker(c: android.content.Context, name: String, params: androidx.work.WorkerParameters) =
+                    ManualUploadWorker(c, params, queue(), clock, preparer())
+            }
+            val worker = androidx.work.testing.TestListenableWorkerBuilder<ManualUploadWorker>(context)
+                .setWorkerFactory(factory).build()
+            assertEquals(androidx.work.ListenableWorker.Result.success(), worker.doWork())
+        }
         fun reopen() { db.close(); db = AppDatabase.build(context, name) }
         override fun close() { db.close(); context.deleteDatabase(name) }
+    }
+
+    @Test fun wideDirectoryResumesPerFileAcrossRoomReopensAndChangedOrder() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = (1..11).map { file("f$it") }
+            f.describeCost = 10
+            val id = f.enqueue()
+            val progress = mutableListOf<Int>()
+            repeat(3) {
+                f.workerTurn()
+                progress += if (f.row(id).state == FolderUploadPreparation.COMPLETED) f.jobs(id).size
+                    else f.db.folderUploadDao().entries(id).count { !it.isDirectory && it.prepared }
+                if (it < 2) assertTrue(f.jobs(id).isEmpty())
+                f.treeRows["root"] = f.treeRows.getValue("root").reversed()
+                f.reopen()
+            }
+            assertEquals(listOf(4, 8, 11), progress)
+            assertEquals(1, f.scans)
+            assertEquals(110L, f.now) // Полная подготовка заведомо дольше 35 мс.
+            assertEquals((1..11).map { "f$it.jpg" }.toSet(), f.jobs(id).map { it.relativePath }.toSet())
+            assertEquals(11, f.jobs(id).map { it.uri }.distinct().size)
+            assertTrue(f.db.folderUploadDao().entries(id).isEmpty())
+            println("P051 wide runs=3 progress=$progress budget=35ms total=${f.now}ms")
+        }
+    }
+
+    @Test fun deepTreeAndEmptyFoldersResumeWithoutRepeatingCompletedDirectories() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = listOf(dir("d1"))
+            for (depth in 1..8) f.treeRows["d$depth"] =
+                if (depth == 8) emptyList() else listOf(dir("d${depth + 1}"))
+            f.scanCost = 10
+            val id = f.enqueue()
+            val progress = mutableListOf<Int>()
+            repeat(3) {
+                f.workerTurn()
+                progress += f.scans
+                f.reopen()
+            }
+            assertEquals(listOf(4, 8, 9), progress)
+            assertEquals(FolderUploadPreparation.COMPLETED, f.row(id).state)
+            assertTrue(f.jobs(id).isEmpty())
+            assertEquals(9, f.creates)
+            for (depth in 1..8) assertEquals(if (depth == 1) "Trip" else "d${depth - 1}",
+                f.cloud.single { it.id == f.cloud.single { it.name == "d$depth" }.parentId }.name)
+            println("P051 deep runs=3 progress=$progress budget=35ms total=${f.now}ms")
+        }
+    }
+
+    @Test fun readyFilePrecedesLongPreparationAcrossThreeWorkerRuns() = runBlocking {
+        Fixture().use { f ->
+            f.allowBytes = true
+            f.treeRows["root"] = (1..10).map { file("f$it") }
+            f.treeRows["standalone"] = listOf(file("ready"))
+            f.queue().enqueue(UploadDestination(1, true, "Root", listOf(1)), listOf(f.docs.documentUri(tree, "ready")))
+            val id = f.enqueue()
+            val firstUpload = CompletableDeferred<Unit>()
+            val createStarted = CompletableDeferred<Unit>()
+            f.beforeCreate = { createStarted.complete(Unit); withTimeout(5_000) { firstUpload.await() } }
+            f.beforeUpload = { withTimeout(5_000) { createStarted.await() } }
+            f.afterUpload = {
+                assertEquals(FolderUploadPreparation.PREPARING, f.row(id).state)
+                assertTrue(f.jobs(id).isEmpty())
+                firstUpload.complete(Unit)
+            }
+            f.describeCost = 10
+            val progress = mutableListOf<Int>()
+            repeat(3) {
+                f.workerTurn()
+                progress += if (f.row(id).state == FolderUploadPreparation.COMPLETED) f.jobs(id).size
+                    else f.db.folderUploadDao().entries(id).count { !it.isDirectory && it.prepared }
+                f.reopen()
+            }
+            assertEquals(listOf(3, 7, 10), progress)
+            assertEquals(listOf("ready.jpg"), f.uploaded)
+            assertEquals(FolderUploadPreparation.COMPLETED, f.row(id).state)
+            assertEquals(10, f.jobs(id).map { it.uri }.distinct().size)
+            println("P051 ready+wide Worker runs=3 progress=$progress ready uploaded in run=1 before first folder checkpoint")
+        }
+    }
+
+    @Test fun fileInsideMaximumDepthFolderRemainsAllowed() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = listOf(dir("d1"))
+            for (depth in 1..MAX_TREE_DEPTH) f.treeRows["d$depth"] =
+                if (depth == MAX_TREE_DEPTH) listOf(file("leaf")) else listOf(dir("d${depth + 1}"))
+            val id = f.enqueue()
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.COMPLETED, f.row(id).state)
+            assertEquals(1, f.jobs(id).size)
+            assertEquals(MAX_TREE_DEPTH + 2, f.jobs(id).single().destinationPath.size)
+        }
+    }
+
+    @Test fun readyFileUploadsWhilePreparationWaitsAndBusyQueueDoesNotStarvePreparation() = runBlocking {
+        Fixture().use { f ->
+            f.allowBytes = true
+            f.treeRows["root"] = listOf(file("folder"))
+            f.treeRows["standalone"] = (1..21).map { file("ready$it") }
+            val queue = f.queue()
+            val p = f.preparer()
+            val id = f.enqueue(p)
+            queue.enqueue(UploadDestination(1, true, "Root", listOf(1)),
+                f.treeRows.getValue("standalone").map { f.docs.documentUri(tree, it.id) })
+            val createStarted = CompletableDeferred<Unit>()
+            val firstUploaded = CompletableDeferred<Unit>()
+            val preparationAdvanced = CompletableDeferred<Unit>()
+            f.beforeCreate = { createStarted.complete(Unit); withTimeout(5_000) { firstUploaded.await() } }
+            f.beforeDescribe = { if (it == "folder") preparationAdvanced.complete(Unit) }
+            f.beforeUpload = {
+                if (f.uploaded.isEmpty()) {
+                    withTimeout(5_000) { createStarted.await() }
+                    assertEquals(FolderUploadPreparation.PREPARING, f.row(id).state)
+                    assertTrue(f.jobs(id).isEmpty())
+                } else withTimeout(5_000) { preparationAdvanced.await() }
+            }
+            f.afterUpload = { if (f.uploaded.size == 1) firstUploaded.complete(Unit) }
+            val factory = object : androidx.work.WorkerFactory() {
+                override fun createWorker(c: android.content.Context, name: String, params: androidx.work.WorkerParameters) =
+                    ManualUploadWorker(c, params, queue, SyncClock { f.now }, p)
+            }
+            val worker = androidx.work.testing.TestListenableWorkerBuilder<ManualUploadWorker>(context)
+                .setWorkerFactory(factory).build()
+            assertEquals(androidx.work.ListenableWorker.Result.success(), withTimeout(10_000) { worker.doWork() })
+            assertEquals(FolderUploadPreparation.COMPLETED, f.row(id).state)
+            assertTrue(f.uploaded.contains("ready1.jpg"))
+            assertEquals(20, f.uploaded.size)
+            assertTrue(queue.hasRunnableFiles())
+            assertTrue(f.db.manualUploadDao().observeAll().first().any { it.name == "ready21.jpg" && it.status == ManualUploadJob.QUEUED })
+            println("P051 Worker: ready1 uploaded at PREPARING; folder prepared while 21 ready files remain runnable")
+        }
+    }
+
+    @Test fun cancellationAndRevokedAccessAtCheckpointDoNotResurrectOrAffectOtherOperation() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = (1..5).map { file("f$it") }
+            f.describeCost = 10
+            val first = f.enqueue()
+            val second = f.enqueue()
+            f.preparer().run(WorkBudget(SyncClock { f.now }, 15))
+            assertEquals(2, f.db.folderUploadDao().entries(first).count { !it.isDirectory && it.prepared })
+            f.reopen()
+            f.preparer().cancel(first)
+            f.reopen()
+            assertTrue(f.db.folderUploadDao().entries(first).isEmpty())
+            f.readable = false
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.FAILED, f.row(second).state)
+            f.readable = true
+            f.preparer().retry(second)
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.CANCELLED, f.row(first).state)
+            assertTrue(f.jobs(first).isEmpty())
+            assertEquals(5, f.jobs(second).size)
+            assertEquals(1, f.creates)
+            f.preparer().cancel(second)
+            f.reopen()
+            assertTrue(f.jobs(second).all { it.status == ManualUploadJob.CANCELLED })
+            assertEquals(2, f.cloud.size) // Переиспользованная папка не удаляется.
+        }
+    }
+
+    @Test fun sourceVersionChangeAfterCheckpointFailsAndExplicitRetryRebuildsSnapshot() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = listOf(file("one"), file("two"))
+            f.describeCost = 10
+            val id = f.enqueue()
+            f.preparer().run(WorkBudget(SyncClock { f.now }, 5))
+            f.reopen()
+            f.treeRows["root"] = listOf(file("one"), file("two").copy(lastModified = 2))
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.FAILED, f.row(id).state)
+            assertTrue(f.jobs(id).isEmpty())
+            f.preparer().retry(id)
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(2L, f.jobs(id).single { it.name == "two.jpg" }.lastModified)
+        }
+    }
+
+    @Test fun restartAtHandoffBoundaryAndCancellationKeepTheWholeSetAtomic() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = listOf(file("one"))
+            f.describeCost = 10
+            val id = f.enqueue()
+            f.preparer().run(WorkBudget(SyncClock { f.now }, 10))
+            f.reopen()
+            assertTrue(f.db.folderUploadDao().entries(id).all { it.prepared })
+            assertTrue(f.jobs(id).isEmpty())
+            assertEquals(0, transferOperations(f.jobs(id), listOf(f.row(id)), TransferState.Idle, owner).single().saved)
+            f.preparer().run(WorkBudget.UNLIMITED)
+            f.reopen()
+            assertEquals(1, f.jobs(id).size)
+            assertTrue(f.db.folderUploadDao().entries(id).isEmpty())
+            f.preparer().cancel(id)
+            f.reopen()
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(ManualUploadJob.CANCELLED, f.jobs(id).single().status)
+
+            val cancelled = f.enqueue()
+            f.preparer().run(WorkBudget(SyncClock { f.now }, 10))
+            f.reopen()
+            assertTrue(f.db.folderUploadDao().entries(cancelled).all { it.prepared })
+            f.preparer().cancel(cancelled)
+            f.reopen()
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertTrue(f.jobs(cancelled).isEmpty())
+            assertTrue(f.db.folderUploadDao().entries(cancelled).isEmpty())
+            assertEquals(FolderUploadPreparation.CANCELLED, f.row(cancelled).state)
+        }
+    }
+
+    @Test fun equalFolderNamesMergeOnlyWithinTheirParentAndExistingDataSurvivesCancel() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = listOf(dir("a"), dir("b"), dir("a2").copy(name = "a"))
+            f.treeRows["a"] = listOf(dir("nestedA").copy(name = "same"))
+            f.treeRows["b"] = listOf(dir("nestedB").copy(name = "same"))
+            f.treeRows["a2"] = listOf(file("another"))
+            f.treeRows["nestedA"] = listOf(file("one"))
+            f.treeRows["nestedB"] = listOf(file("two"))
+            f.cloud += FolderDto(2, 1, "Trip", "USER")
+            f.cloud += FolderDto(3, 2, "a", "USER")
+            f.cloudFiles = listOf(FileItemDto(id = 9, originalFilename = "foreign.jpg", checksum = "foreign", size = 17))
+            val id = f.enqueue()
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.COMPLETED, f.row(id).state)
+            assertEquals(3, f.jobs(id).size)
+            assertEquals(1, f.cloud.count { it.name == "a" })
+            assertEquals(2, f.cloud.count { it.name == "same" })
+            assertEquals(2, f.cloud.filter { it.name == "same" }.map { it.parentId }.distinct().size)
+            val cloudBefore = f.cloud.toList()
+            f.preparer().cancel(id)
+            assertEquals(cloudBefore, f.cloud)
+            assertEquals("foreign", f.cloudFiles.single().checksum)
+        }
+    }
+
+    @Test fun conflictRechecksAllFilePagesOfTheSameParent() = runBlocking {
+        Fixture().use { f ->
+            val pages = mutableListOf<Pair<Long, Int>>()
+            var conflict = false
+            f.filePages = { parent, page ->
+                pages += parent to page
+                FilePageDto(items = if (conflict && page == 1) listOf(FileItemDto(id = 9, originalFilename = "Trip"))
+                    else emptyList(), hasNext = page == 0)
+            }
+            f.beforeCreate = { conflict = true }
+            f.createConflict = true
+            val id = f.enqueue()
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(TransferManager.NAME_TAKEN_BY_FILE, f.row(id).error)
+            assertEquals(listOf(1L to 0, 1L to 1, 1L to 0, 1L to 1), pages)
+            assertTrue(f.jobs(id).isEmpty())
+            assertEquals(0, f.creates)
+        }
+    }
+
+    @Test fun resumedCheckpointRevalidatesManagedDestinationAndSourceAccess() = runBlocking {
+        Fixture().use { f ->
+            f.treeRows["root"] = (1..3).map { file("f$it") }
+            f.describeCost = 10
+            val id = f.enqueue()
+            f.preparer().run(WorkBudget(SyncClock { f.now }, 10))
+            f.reopen()
+            f.readable = false
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.FAILED, f.row(id).state)
+            assertEquals(1, f.db.folderUploadDao().entries(id).count { !it.isDirectory && it.prepared })
+            f.readable = true
+            f.preparer().retry(id)
+            f.preparer().run(WorkBudget(SyncClock { f.now }, 10))
+            f.reopen()
+            f.cloud[1] = f.cloud[1].copy(backupSource = "managed")
+            f.preparer().run(WorkBudget.UNLIMITED)
+            assertEquals(FolderUploadPreparation.FAILED, f.row(id).state)
+            assertTrue(f.jobs(id).isEmpty())
+        }
     }
 
     @Test fun nestedAndEmptyDirectoriesUseIndividualDestinationsWithoutReadingFiles() = runBlocking {

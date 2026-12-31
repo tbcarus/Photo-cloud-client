@@ -10,6 +10,8 @@ import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import ru.tbcarus.photo_cloud_client.media.SyncClock
 import ru.tbcarus.photo_cloud_client.media.WorkBudget
 
@@ -31,14 +33,20 @@ class ManualUploadWorker @AssistedInject constructor(
 
     private suspend fun doWorkActive(): Result = try {
         val budget = WorkBudget(clock)
-        val pendingFolders = folders.run(budget)
-        val files = queue.runDetailed(budget)
+        // Оба потока используют один срок; подготовка не ждёт и не занимает UploadAdmission.
+        val (pendingFolders, files) = coroutineScope {
+            val preparation = async { folders.run(budget) }
+            val uploads = async { queue.runDetailed(budget) }
+            preparation.await() to uploads.await()
+        }
         when {
-            pendingFolders || files == ManualQueueRun.Retry -> Result.retry()
-            files is ManualQueueRun.Continue -> {
-                queue.continueRun(files.delayMs)
+            files is ManualQueueRun.Continue || (pendingFolders && budget.isExhausted()) ||
+                (files == ManualQueueRun.Done && queue.hasRunnableFiles()) -> {
+                // Включая handoff после завершения uploads: готовая очередь не теряет пробуждение.
+                queue.continueRun(if (pendingFolders && budget.isExhausted()) 0 else (files as? ManualQueueRun.Continue)?.delayMs ?: 0)
                 Result.success()
             }
+            pendingFolders || files == ManualQueueRun.Retry -> Result.retry()
             else -> Result.success()
         }
     } catch (e: CancellationException) {

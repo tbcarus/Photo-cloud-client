@@ -36,9 +36,10 @@ import ru.tbcarus.photo_cloud_client.transfer.ManualUploadJob
 @Database(
     entities = [
         MediaFile::class, BackupSource::class, BackupFolder::class, BackupFile::class,
-        CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class, ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparation::class
+        CameraCheck::class, CameraCheckItem::class, UploadSessionRecord::class, ManualUploadJob::class, ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparation::class,
+        ru.tbcarus.photo_cloud_client.transfer.FolderUploadEntry::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = true
 )
 @TypeConverters(AppDatabase.Converters::class)
@@ -276,6 +277,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Только журнал обхода: незавершённые операции версии 19 начинают первый сохраняемый снимок. */
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `folder_upload_entries` (`operationId` TEXT NOT NULL, `documentId` TEXT NOT NULL, `parentDocumentId` TEXT, `name` TEXT, `mimeType` TEXT, `size` INTEGER, `lastModified` INTEGER, `isDirectory` INTEGER NOT NULL, `isVirtual` INTEGER NOT NULL, `depth` INTEGER NOT NULL, `relativePath` TEXT NOT NULL, `ordinal` INTEGER NOT NULL, `targetPath` TEXT NOT NULL, `prepared` INTEGER NOT NULL, PRIMARY KEY(`operationId`, `documentId`), FOREIGN KEY(`operationId`) REFERENCES `folder_upload_preparations`(`operationId`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_upload_entries_operationId_prepared_depth_ordinal` ON `folder_upload_entries` (`operationId` ASC, `prepared` ASC, `depth` DESC, `ordinal` ASC)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -290,7 +299,7 @@ abstract class AppDatabase : RoomDatabase() {
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
                 // Без пути миграции Room отказывает в открытии БД: очередь Camera и источники не удаляются молча.
                 .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
-                .addMigrations(MIGRATION_17_18, MIGRATION_18_19)
+                .addMigrations(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                 .build()
     }
 }

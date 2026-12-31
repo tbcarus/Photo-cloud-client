@@ -32,7 +32,7 @@ class AppDatabaseSchemaTest {
         createExportedSchema()
         val db = AppDatabase.build(context, name)
         try {
-            assertEquals(19, db.openHelper.writableDatabase.version)
+            assertEquals(20, db.openHelper.writableDatabase.version)
         } finally {
             db.close()
         }
@@ -90,7 +90,32 @@ class AppDatabaseSchemaTest {
         } finally { db.close() }
     }
 
-    private fun createExportedSchema(version: Int = 19) {
+    @Test fun version19KeepsUnfinishedPreparationsJobsAndSessions() = kotlinx.coroutines.runBlocking {
+        createExportedSchema(19)
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { sql ->
+            listOf("QUEUED", "PREPARING", "WAITING", "FAILED", "CANCELLED", "COMPLETED").forEach { state ->
+                sql.execSQL("INSERT INTO folder_upload_preparations (operationId,serverUrl,accountId,treeUri,sourceName,folderId,isRoot,destinationPath,state,createdAt,fileCount,uploadedRootPath) VALUES (?, 'server','user','content://tree','Trip',7,0,'1,7',?,1,0,'1,7,9')", arrayOf(state, state))
+            }
+            sql.execSQL("INSERT INTO manual_upload_jobs (id,serverUrl,accountId,uri,name,size,folderId,isRoot,confirmedOffset,status,createdAt,operationId,destinationPath) VALUES ('job','server','user','uri','one',100,9,0,80,'RUNNING',2,'COMPLETED','1,7,9')")
+            sql.execSQL("INSERT INTO upload_sessions (clientRequestId,serverUrl,accountId,sourceKind,sourceId,uri,folderId,originalFilename,size,lastModified,originalMode,checksum,confirmedOffset,cancelPending,collection,nextPollAt,finalizingStartedAt) VALUES ('session','server','user','MANUAL','job','uri',9,'one',100,1,0,'hash',80,0,'IMAGE',25000,1000)")
+        }
+        var db = AppDatabase.build(context, name)
+        try {
+            val rows = db.folderUploadDao().list("server", "user")
+            assertEquals(6, rows.size)
+            rows.forEach { assertEquals(it.operationId, it.state); assertEquals(listOf(1L, 7L, 9L), it.uploadedRootPath) }
+            assertEquals(80L, db.manualUploadDao().get("job")!!.confirmedOffset)
+            assertEquals(25_000L, db.uploadSessionDao().get("session")!!.nextPollAt)
+            assertEquals(1_000L, db.uploadSessionDao().get("session")!!.finalizingStartedAt)
+            assertTrue(db.folderUploadDao().entries("PREPARING").isEmpty())
+            db.close()
+            db = AppDatabase.build(context, name)
+            assertEquals(rows, db.folderUploadDao().list("server", "user"))
+            assertEquals(20, db.openHelper.writableDatabase.version)
+        } finally { db.close() }
+    }
+
+    private fun createExportedSchema(version: Int = 20) {
         val schema = JSONObject(File("schemas/ru.tbcarus.photo_cloud_client.core.db.AppDatabase/$version.json").readText())
             .getJSONObject("database")
         val path = context.getDatabasePath(name).apply { parentFile?.mkdirs() }

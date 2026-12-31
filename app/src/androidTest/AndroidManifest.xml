@@ -1,5 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <receiver android:name="ru.tbcarus.photo_cloud_client.P051DocumentsProvider$GrantReceiver" android:exported="true" />
+        <provider android:name="ru.tbcarus.photo_cloud_client.P051DocumentsProvider"
+            android:authorities="ru.tbcarus.photo_cloud_client.test.p051"
+            android:permission="android.permission.MANAGE_DOCUMENTS"
+            android:exported="true" android:grantUriPermissions="true">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
         <receiver android:name="ru.tbcarus.photo_cloud_client.P034GrantReceiver" android:exported="true" />
         <!-- Отдельный UID тестового APK выдаёт приложению настоящее сохраняемое разрешение SAF. -->
         <provider android:name="ru.tbcarus.photo_cloud_client.P034DocumentsProvider"

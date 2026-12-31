@@ -67,7 +67,7 @@ class FolderUploadPreparer @Inject constructor(
         return dao.get(id)?.takeIf { it.serverUrl == account.serverUrl && it.accountId == account.accountId }
     }
 
-    /** PREPARING после гибели процесса безопасно начинается заново. */
+    /** PREPARING после гибели процесса продолжает сохранённый журнал документов. */
     suspend fun run(budget: WorkBudget): Boolean = mutex.withLock {
         withContext(Dispatchers.IO) {
             control.run {
@@ -125,65 +125,107 @@ class FolderUploadPreparer @Inject constructor(
         }
         try {
             checkActive()
-            var destination = read { remote.root() }
+            val root = read { remote.root() }
+            // Проверенные в этом прогоне пути; между запусками права проверяются снова.
+            val checked = mutableMapOf(listOf(root.id) to root)
+            suspend fun destinationAt(path: List<Long>): FolderDto {
+                checked[path]?.let { return it }
+                var folder = root
+                for (index in 1 until path.size) {
+                    val prefix = path.take(index + 1)
+                    folder = checked[prefix] ?: read { remote.children(folder.id) }
+                        .firstOrNull { it.id == path[index] && it.parentId == path[index - 1] }
+                        ?.also { allowed(it, ancestor = index < row.destinationPath.lastIndex); checked[prefix] = it }
+                        ?: throw Failure(TransferManager.DESTINATION_GONE)
+                }
+                return folder
+            }
             val path = row.destinationPath
-            if (path.isEmpty() || path.first() != destination.id || path.last() != row.folderId)
+            if (path.isEmpty() || path.first() != root.id || path.last() != row.folderId)
                 throw Failure("Путь назначения недоступен. Выберите папку заново.")
-            for (id in path.drop(1)) {
-                destination = read { remote.children(destination.id) }.firstOrNull { it.id == id }
-                    ?: throw Failure(TransferManager.DESTINATION_GONE)
-                allowed(destination, ancestor = id != row.folderId)
-            }
-            val jobs = ArrayList<ManualUploadJob>()
-            val visited = HashSet<String>()
-            suspend fun walk(id: String, name: String?, parent: FolderDto, parentPath: List<Long>, depth: Int, relative: String) {
+            destinationAt(path)
+            dao.start(FolderUploadEntry(row.operationId, DocumentsContract.getTreeDocumentId(uri), null,
+                row.sourceName, DocumentsContract.Document.MIME_TYPE_DIR, null, null, true))
+            // ID и снимки переживают смену порядка выдачи SAF и остановку между двумя файлами.
+            val saved = dao.entries(row.operationId).associateByTo(mutableMapOf()) { it.documentId }
+            var ordinal = saved.values.maxOf { it.ordinal }
+            while (true) {
                 checkActive()
-                if (!visited.add(id)) throw Failure(REPEATED_FOLDER)
-                if (depth > MAX_TREE_DEPTH) throw Failure(TOO_DEEP)
-                libraryNameProblem(name)?.let { throw Failure(it) }
-                val folderName = name ?: throw Failure(TransferManager.NO_NAME)
-                if (parent.isRoot && isReservedRootName(folderName)) throw Failure(TransferManager.RESERVED_NAME)
-                val children = documents.children(uri, id) ?: throw Failure("$folderName: $UNREADABLE_FOLDER")
-                checkActive()
-                var target = read { remote.children(parent.id) }.firstOrNull { it.name.equals(folderName, true) }
-                if (target == null) {
-                    var page = 0
-                    do {
-                        val files = read { remote.files(parent.id, page++) }
-                        if (files.items.orEmpty().any { it.originalFilename.equals(folderName, true) })
-                            throw Failure(TransferManager.NAME_TAKEN_BY_FILE)
-                    } while (files.hasNext)
-                    checkActive()
-                    // При неопределённом результате завершаем прогон: следующий сначала читает children.
-                    val created = remote.createFolder(parent.id, folderName)
-                    target = if (created is RemoteResult.HttpError && created.code == 409) {
-                        read { remote.children(parent.id) }.firstOrNull { it.name.equals(folderName, true) }
-                            ?: throw Failure(created.message)
-                    } else result(created)
+                val entry = dao.nextEntry(row.operationId) ?: break
+                if (entry.isDirectory && entry.depth > MAX_TREE_DEPTH) throw Failure(TOO_DEEP)
+                libraryNameProblem(entry.name)?.let { throw Failure(it) }
+                val name = entry.name ?: throw Failure(TransferManager.NO_NAME)
+                if (!entry.isDirectory) {
+                    if (entry.isVirtual) throw Failure("$name: $VIRTUAL_DOCUMENT")
+                    destinationAt(entry.targetPath)
+                    val fileUri = documents.documentUri(uri, entry.documentId)
+                    val file = documents.describe(fileUri)
+                    if (file.problem != null || file.name != name || file.size != entry.size ||
+                        (entry.lastModified != null && documents.lastModified(fileUri)?.let { it != entry.lastModified } == true))
+                        throw Failure("$name: исходный файл недоступен или изменился")
+                    // Сохраняем уже завершённый шаг даже на границе бюджета.
+                    if (!dao.checkpoint(entry.copy(prepared = true))) throw Cancelled()
+                    continue
                 }
-                val folder = checkNotNull(target)
-                allowed(folder)
-                val folderPath = parentPath + folder.id
-                if (depth == 0) dao.rootPath(row.operationId, folderPath)
-                for (child in children) {
-                    checkActive()
-                    if (child.isDirectory) {
-                        walk(child.id, child.name, folder, folderPath, depth + 1, listOf(relative, child.name.orEmpty()).filter { it.isNotEmpty() }.joinToString("/"))
-                    } else {
-                        if (child.isVirtual) throw Failure("${child.name}: $VIRTUAL_DOCUMENT")
-                        libraryNameProblem(child.name)?.let { throw Failure("${child.name}: $it") }
-                        val fileUri = documents.documentUri(uri, child.id)
-                        val file = documents.describe(fileUri)
-                        if (file.problem != null || file.name != child.name || file.size != child.size)
-                            throw Failure("${child.name}: исходный файл недоступен или изменился")
-                        jobs += ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
-                            fileUri.toString(), checkNotNull(child.name), child.size, child.mimeType, child.lastModified,
-                            folder.id, false, operationId = row.operationId, destinationName = folder.name,
-                            destinationPath = folderPath, relativePath = listOf(relative, child.name.orEmpty()).filter { it.isNotEmpty() }.joinToString("/"))
+                val parentPath = entry.parentDocumentId?.let { saved.getValue(it).targetPath } ?: path
+                val parent = destinationAt(parentPath)
+                if (parent.isRoot && isReservedRootName(name)) throw Failure(TransferManager.RESERVED_NAME)
+                var folderPath = entry.targetPath
+                if (folderPath.isEmpty()) {
+                    suspend fun findFolder(): FolderDto? = read { remote.children(parent.id) }
+                        .firstOrNull { it.parentId == parent.id && it.name.equals(name, true) }
+                    suspend fun checkFiles() {
+                        var page = 0 // Номер страницы файлов нужного родителя, начиная с нуля.
+                        do {
+                            val files = read { remote.files(parent.id, page++) }
+                            if (files.items.orEmpty().any { it.originalFilename.equals(name, true) })
+                                throw Failure(TransferManager.NAME_TAKEN_BY_FILE)
+                        } while (files.hasNext)
                     }
+                    var target = findFolder()
+                    if (target == null) {
+                        checkFiles()
+                        checkActive()
+                        val created = remote.createFolder(parent.id, name)
+                        target = if (created is RemoteResult.HttpError && created.code == 409) {
+                            findFolder() ?: run { checkFiles(); throw Failure(created.message) }
+                        } else result(created)
+                    }
+                    val folder = checkNotNull(target)
+                    if (folder.parentId != parent.id || !folder.name.equals(name, true))
+                        throw Failure("Некорректное назначение созданной папки")
+                    allowed(folder)
+                    folderPath = parentPath + folder.id
+                    checked[folderPath] = folder
+                    // После потерянного ответа путь отсутствует: повтор сначала сверяет родителя.
+                    if (!dao.checkpoint(entry.copy(targetPath = folderPath))) throw Cancelled()
+                } else destinationAt(folderPath)
+                if (entry.depth == 0) dao.rootPath(row.operationId, folderPath)
+                checkActive()
+                // Один снимок каталога; обработка каждого файла затем продолжается из Room.
+                // Провайдер читается вне транзакции. Его порядок не служит курсором продолжения.
+                val children = documents.children(uri, entry.documentId) ?: throw Failure("$name: $UNREADABLE_FOLDER")
+                val ids = saved.keys.toMutableSet()
+                val pending = children.map { child ->
+                    if (!ids.add(child.id)) throw Failure(REPEATED_FOLDER)
+                    FolderUploadEntry(row.operationId, child.id, entry.documentId, child.name, child.mimeType,
+                        child.size, child.lastModified, child.isDirectory, child.isVirtual, entry.depth + 1,
+                        listOf(entry.relativePath, child.name.orEmpty()).filter { it.isNotEmpty() }.joinToString("/"),
+                        ++ordinal, if (child.isDirectory) emptyList() else folderPath)
                 }
+                val completed = entry.copy(targetPath = folderPath, prepared = true)
+                if (!dao.checkpoint(completed, pending)) throw Cancelled()
+                saved[entry.documentId] = completed
+                pending.forEach { saved[it.documentId] = it }
             }
-            walk(DocumentsContract.getTreeDocumentId(uri), row.sourceName, destination, path, 0, "")
+            // До этой границы записи не видны очереди; handoff фиксирует весь набор и COMPLETED вместе.
+            val jobs = dao.entries(row.operationId).filter { !it.isDirectory }.map { entry ->
+                ManualUploadJob(UUID.randomUUID().toString(), account.serverUrl, account.accountId,
+                    documents.documentUri(uri, entry.documentId).toString(), checkNotNull(entry.name), entry.size,
+                    entry.mimeType, entry.lastModified, entry.targetPath.last(), false, operationId = row.operationId,
+                    destinationName = saved.getValue(checkNotNull(entry.parentDocumentId)).name,
+                    destinationPath = entry.targetPath, relativePath = entry.relativePath)
+            }
             checkActive()
             queue.enqueuePrepared(row, jobs)
             return false

@@ -26,5 +26,6 @@ interface P034EntryPoint {
     fun saf(): FolderBackupScheduler
     fun sources(): BackupSourceRepository
     fun library(): ManualUploadQueue
+    fun folders(): ru.tbcarus.photo_cloud_client.transfer.FolderUploadPreparer
     fun admission(): ru.tbcarus.photo_cloud_client.media.UploadAdmission
 }
