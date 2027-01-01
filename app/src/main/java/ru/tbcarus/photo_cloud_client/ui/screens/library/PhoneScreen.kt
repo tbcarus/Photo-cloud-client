@@ -83,8 +83,7 @@ fun PhoneScreen(viewModel: PhoneViewModel = androidx.hilt.navigation.compose.hil
     val files = remember(media, folder) { media.filter { it.folder == folder } }
     val folders = remember(media) { phoneFolders(media) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        // SAF grants закрепляются сразу: диалог назначения может пережить закрытие Activity.
-        uris.forEach { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        // ViewModel закрепляет SAF вместе с регистрацией владельца разрешения.
         viewModel.begin(uris)
     }
     BackHandler(folder != null || selected.isNotEmpty()) {

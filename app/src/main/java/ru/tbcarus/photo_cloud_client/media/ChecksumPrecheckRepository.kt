@@ -3,12 +3,15 @@ package ru.tbcarus.photo_cloud_client.media
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ru.tbcarus.photo_cloud_client.api.models.ChecksumExistsRequest
 import ru.tbcarus.photo_cloud_client.core.network.ApiErrorParser
 import ru.tbcarus.photo_cloud_client.core.network.ApiServiceFactory
+import retrofit2.awaitResponse
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -86,7 +89,9 @@ class ChecksumPrecheckRepository @Inject constructor(
                 if (checksums.isEmpty()) break // защитно: не должно случиться
 
                 val request = ChecksumExistsRequest(folderId = folderId, checksums = checksums)
-                val response = fileService().checksumsExist(request).execute()
+                // Отмена ожидания отменяет Call и не даёт применить поздний ответ к Room.
+                val response = fileService().checksumsExist(request).awaitResponse()
+                currentCoroutineContext().ensureActive()
 
                 if (!response.isSuccessful) {
                     // Уже обновлённые предыдущие батчи остаются; текущий не трогаем.
@@ -127,6 +132,7 @@ class ChecksumPrecheckRepository @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             return ChecksumPrecheckOutcome.Error(e.message ?: "Ошибка при pre-check")
         }
 

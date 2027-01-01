@@ -200,12 +200,19 @@ private fun LibraryContent(
         destinationId?.let { UploadDestination(it, destinationIsRoot, destinationName, destinationPath.toList()) }
             .also { destinationId = null }
 
-    var manualDialog by remember { mutableStateOf(false) }
+    // Поворот экрана сохраняет диалог и его владельца разрешения.
+    var manualDialog by rememberSaveable { mutableStateOf(false) }
     val localContext = LocalContext.current
-    var manualFiles by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    // До регистрации во ViewModel сохраняем результат picker, но не закрепляем grant отдельно от владельца.
+    var manualFiles by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     if (manualDialog) {
         val uploadModel: PhoneViewModel = androidx.hilt.navigation.compose.hiltViewModel()
-        LaunchedEffect(manualFiles) { if (manualFiles.isNotEmpty()) { uploadModel.begin(manualFiles); manualFiles = emptyList() } }
+        LaunchedEffect(manualFiles) {
+            if (manualFiles.isNotEmpty()) {
+                uploadModel.begin(manualFiles.map(android.net.Uri::parse))
+                manualFiles = arrayListOf()
+            }
+        }
         PhoneUploadDialog(uploadModel)
         val uploadState by uploadModel.state.collectAsState()
         LaunchedEffect(uploadState.message) {
@@ -214,8 +221,7 @@ private fun LibraryContent(
     }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         takeDestination()?.let { if (uris.isNotEmpty()) {
-            uris.forEach { uri -> runCatching { localContext.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-            manualFiles = uris; manualDialog = true
+            manualFiles = ArrayList(uris.map { it.toString() }); manualDialog = true
         } }
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->

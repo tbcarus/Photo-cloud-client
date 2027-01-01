@@ -59,6 +59,23 @@ class ManualUploadQueue @Inject constructor(
     private var continuationDelay: Long? = null
     private var publicationWaiting = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // ViewModel удерживает выбор до отмены или сохранения заданий в Room.
+    private val selections = mutableMapOf<String, List<String>>()
+
+    suspend fun select(owner: String, uris: List<Uri>) = withContext(kotlinx.coroutines.NonCancellable) { transferControl.permissions {
+        // Старый выбор освобождается только после регистрации нового потребителя.
+        val previous = selections.put(owner, uris.map(Uri::toString)).orEmpty()
+        uris.forEach { try { documents.persistRead(it) } catch (_: Exception) { } }
+        releaseUnused(previous)
+    } }
+
+    suspend fun releaseSelection(owner: String) = withContext(kotlinx.coroutines.NonCancellable) { transferControl.permissions {
+        releaseUnused(selections.remove(owner).orEmpty())
+    } }
+
+    fun releaseSelectionInBackground(owner: String) {
+        scope.launch { releaseSelection(owner) }
+    }
 
     fun enqueueInBackground(destination: UploadDestination, uris: List<Uri>) {
         scope.launch {
@@ -180,9 +197,12 @@ class ManualUploadQueue @Inject constructor(
         releaseUnused(uris)
     }
 
-    private suspend fun releaseUnused(uris: List<String>) {
+    // Вызывающий удерживает TransferControl.permissions до конца проверки и отзыва.
+    internal suspend fun releaseUnused(uris: List<String>) {
         if (uris.isEmpty()) return
-        val consumers = dao.allUris() + folders?.allUris().orEmpty() + backupSources?.allTreeUris().orEmpty()
+        // Записи folder_upload_entries принадлежат подготовке по FK: её treeUri удерживает весь журнал.
+        val consumers = dao.allUris() + folders?.allUris().orEmpty() + backupSources?.allTreeUris().orEmpty() +
+            selections.values.flatten() // Незавершённые диалоги всех экранов.
         uris.map { raw ->
             val uri = Uri.parse(raw)
             if (android.provider.DocumentsContract.isTreeUri(uri)) treePermissionUri(uri) else uri

@@ -65,7 +65,8 @@ class PhoneViewModelTest {
         vm.begin(uris)
         assertNotNull(ready(vm).error)
         vm.confirm()
-        verifyNoInteractions(queue)
+        verify(queue).select(anyString(), eq(uris) ?: uris)
+        verifyNoMoreInteractions(queue)
         vm.navigate(root = true)
         assertNull(ready(vm).error)
         vm.confirm()
@@ -82,7 +83,8 @@ class PhoneViewModelTest {
         children = listOf(child.copy(backupSource = "backup"))
         vm.confirm()
         assertNotNull(ready(vm).error)
-        verifyNoInteractions(queue)
+        verify(queue).select(anyString(), eq(uris) ?: uris)
+        verifyNoMoreInteractions(queue)
     }
 
     @Test fun accountChangeCannotUploadIntoPreviousAccountsFolder() = runBlocking {
@@ -92,6 +94,30 @@ class PhoneViewModelTest {
         currentAccount = account.copy(accountId = "bob")
         vm.confirm()
         assertNotNull(ready(vm).error)
-        verifyNoInteractions(queue)
+        verify(queue).select(anyString(), eq(uris) ?: uris)
+        verifyNoMoreInteractions(queue)
+    }
+
+    @Test fun closingDestinationReleasesItsSelectionWithoutEnqueue() = runBlocking {
+        val vm = model() // Владелец незавершённого выбора.
+        vm.begin(uris)
+        ready(vm)
+        val owner = mockingDetails(queue).invocations.single().arguments[0] as String // ID владельца доступа.
+        vm.close()
+        assertTrue(ready(vm).uris.isEmpty())
+        verify(queue).select(owner, uris)
+        verify(queue).releaseSelection(owner)
+        verifyNoMoreInteractions(queue)
+    }
+
+    @Test fun finalViewModelRemovalReleasesSelectionOutsideCancelledScope() = runBlocking {
+        val vm = model() // Смена конфигурации сохраняет этот объект; clear означает окончательное удаление.
+        val store = androidx.lifecycle.ViewModelStore()
+        store.put("phone", vm)
+        vm.begin(uris)
+        ready(vm)
+        val owner = mockingDetails(queue).invocations.single().arguments[0] as String // ID сохраняется до clear.
+        store.clear()
+        verify(queue).releaseSelectionInBackground(owner)
     }
 }

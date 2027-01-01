@@ -42,12 +42,15 @@ class PhoneViewModel @Inject constructor(
 
     fun consumeMessage() { mutable.value = mutable.value.copy(message = null) }
     private var account: ru.tbcarus.photo_cloud_client.backup.BackupAccount? = null
+    // Один владелец переживает пересоздание Activity вместе с ViewModel.
+    private val selectionOwner = java.util.UUID.randomUUID().toString()
 
     fun begin(uris: List<Uri>) {
         if (uris.isEmpty() || mutable.value.busy) return
         mutable.value = PhoneUploadState(uris = uris, busy = true)
         viewModelScope.launch {
             try {
+                queue.select(selectionOwner, uris)
                 account = accounts.current()
                 val owner = account ?: error("Войдите в аккаунт для загрузки")
                 val root = (repository.getRoot() as? LibraryResult.Success)?.value ?: error("Не удалось открыть облако")
@@ -105,11 +108,25 @@ class PhoneViewModel @Inject constructor(
                 check(accounts.current() == owner) { "Аккаунт изменился" }
                 preferences.saveManualDestination(owner.serverUrl, owner.accountId, current.path.map { it.id })
                 queue.enqueue(UploadDestination(parent.id, parent.isRoot, parent.name, current.path.map { it.id }), current.uris, owner)
+                // Room уже удерживает доступ: между экраном и очередью нет окна без потребителя.
+                queue.releaseSelection(selectionOwner)
                 mutable.value = PhoneUploadState(message = "Добавлено в очередь: ${phoneFileCount(current.uris.size)}")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { mutable.value = mutable.value.copy(busy = false, error = e.message) }
         }
     }
 
-    fun close() { if (!mutable.value.busy) mutable.value = PhoneUploadState() }
+    fun close() {
+        if (mutable.value.busy) return
+        mutable.value = mutable.value.copy(busy = true)
+        viewModelScope.launch {
+            queue.releaseSelection(selectionOwner)
+            mutable.value = PhoneUploadState()
+        }
+    }
+
+    override fun onCleared() {
+        // Конец владельца, а не onDispose Compose: поворот экрана не отменяет выбор.
+        queue.releaseSelectionInBackground(selectionOwner)
+    }
 }

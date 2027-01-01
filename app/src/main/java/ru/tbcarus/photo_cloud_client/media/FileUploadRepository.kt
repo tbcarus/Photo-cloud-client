@@ -22,6 +22,7 @@ import ru.tbcarus.photo_cloud_client.core.network.ApiErrorParser
 import ru.tbcarus.photo_cloud_client.core.network.ApiServiceFactory
 import java.io.FileNotFoundException
 import java.io.IOException
+import retrofit2.awaitResponse
 import javax.inject.Inject
 import javax.inject.Singleton
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -336,15 +337,15 @@ class FileUploadRepository @Inject constructor(
         val capturedAtPart = file.videoCapturedAt()?.toRequestBody("text/plain".toMediaTypeOrNull())
         try {
             val call = fileService().uploadFile(filePart, folderIdPart, capturedAtPart)
-            return if (::backupPause.isInitialized) backupPause.sendFirst(call) else call.execute()
+            return if (::backupPause.isInitialized) backupPause.sendFirst(call) else call.awaitResponse()
         } catch (e: IOException) {
             if (e is AutomaticBackupPause.Paused) throw e
             Log.w(TAG, "Сетевая ошибка upload, mediaStoreId=${file.mediaStoreId}: ${e.javaClass.name}: ${e.message}")
             currentCoroutineContext().ensureActive()
             if (budget.isExhausted()) throw e
         }
-        // Retrofit Call одноразовый — для повтора нужен новый.
-        return fileService().uploadFile(filePart, folderIdPart, capturedAtPart).execute()
+        // Повтор принадлежит той же корутине; awaitResponse отменяет Call до освобождения UploadAdmission.
+        return fileService().uploadFile(filePart, folderIdPart, capturedAtPart).awaitResponse()
     }
 
     private suspend fun fileService(): FileService {

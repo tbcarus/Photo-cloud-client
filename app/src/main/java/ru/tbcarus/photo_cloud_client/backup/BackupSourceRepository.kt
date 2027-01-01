@@ -65,6 +65,8 @@ class BackupSourceRepository @Inject constructor(
     @Inject @JvmField var transferControl: TransferControl = TransferControl()
     private val mutex = Mutex()
     @Inject lateinit var sessions: UploadSessionDao
+    // Общий реестр учитывает очередь, подготовку, другие источники и открытые выборы.
+    @Inject lateinit var manualQueue: ru.tbcarus.photo_cloud_client.transfer.ManualUploadQueue
 
     fun observe(account: BackupAccount): Flow<List<BackupSource>> = dao.observe(account.serverUrl, account.accountId)
 
@@ -123,9 +125,13 @@ class BackupSourceRepository @Inject constructor(
     }
 
     /** Отмена записи, которую Server окончательно отклонил: на Server её нет, URI и UUID больше не нужны. */
-    suspend fun cancelFailed(id: Long) {
-        dao.deleteFailed(id)
-    }
+    suspend fun cancelFailed(id: Long) = withContext(kotlinx.coroutines.NonCancellable) { transferControl.permissions { mutex.withLock {
+        // register использует тот же mutex: повтор не начнётся после удаления источника.
+        val source = dao.get(id) ?: return@withLock
+        if (dao.deleteFailed(id) > 0 && ::manualQueue.isInitialized) {
+            manualQueue.releaseUnused(listOf(source.treeUri))
+        }
+    } } }
 
     /**
      * Отключает источник по ID его корня на Server. expected — Server и аккаунт, в которых пользователь видел источник:

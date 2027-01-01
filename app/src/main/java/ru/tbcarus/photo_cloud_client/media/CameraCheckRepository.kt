@@ -7,6 +7,7 @@ import androidx.room.withTransaction
 import androidx.work.await
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,6 +22,7 @@ import ru.tbcarus.photo_cloud_client.core.network.ApiServiceFactory
 import ru.tbcarus.photo_cloud_client.core.storage.TokenStorage
 import java.io.IOException
 import java.util.UUID
+import retrofit2.awaitResponse
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -368,14 +370,17 @@ class CameraCheckRepository @Inject constructor(
                 if (batch.isEmpty()) break
                 val byChecksum = batch.groupBy { it.checksum!!.lowercase() }
 
+                // Проверка владеет Call только до ответа или отмены своей корутины.
                 val response = try {
                     fileService()
                         .checksumsExist(ChecksumExistsRequest(folderId, byChecksum.keys.toList()))
-                        .execute()
+                        .awaitResponse()
                 } catch (e: IOException) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     Log.w(TAG, "Сверка не получила ответ Server: ${e.message}")
                     return@withContext fail(CameraCheckError.SERVER_UNAVAILABLE, retry = true)
                 }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (!response.isSuccessful) {
                     val error = when (response.code()) {
                         401, 403 -> CameraCheckError.AUTH
